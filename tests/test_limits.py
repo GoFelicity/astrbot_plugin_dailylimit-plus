@@ -122,6 +122,20 @@ class RequestTests(unittest.TestCase):
         for media in (
             {"image_urls": ["https://example.com/a.png"]},
             {"audio_urls": ["https://example.com/a.amr"]},
+            # 主模型不支持图片时,AstrBot 先做图片描述并清空 image_urls,
+            # 内容只剩 <image_caption> 文本块。
+            {
+                "extra_user_content_parts": [
+                    {"type": "text", "text": "<image_caption>一只猫</image_caption>"}
+                ]
+            },
+            {
+                "extra_user_content_parts": [
+                    types.SimpleNamespace(
+                        type="text", text="<image_caption>一只猫</image_caption>"
+                    )
+                ]
+            },
         ):
             with self.subTest(media=media):
                 plugin = make_plugin()
@@ -130,6 +144,15 @@ class RequestTests(unittest.TestCase):
                 allowed = asyncio.run(plugin.on_llm_request(event, req))
                 self.assertTrue(allowed)
                 self.assertFalse(event.stopped)
+
+    def test_blank_prompt_with_only_blank_parts_still_stops(self):
+        event = Event("20")
+        req = types.SimpleNamespace(
+            prompt="", extra_user_content_parts=[{"type": "text", "text": "  "}]
+        )
+        allowed = asyncio.run(self.plugin.on_llm_request(event, req))
+        self.assertFalse(allowed)
+        self.assertTrue(event.stopped)
 
 
 class TimePeriodTests(unittest.TestCase):

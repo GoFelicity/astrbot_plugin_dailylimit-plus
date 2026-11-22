@@ -52,16 +52,57 @@ class UserTerms:
         self.config = plugin.config
         self._lock = threading.Lock()
         if data_file is None:
-            base = os.path.join(os.path.dirname(__file__), "..", "data")
-            if hasattr(plugin, "get_data_path"):
-                try:
-                    base = plugin.get_data_path()
-                except Exception:
-                    pass
-            data_file = os.path.join(base, "user_terms.json")
+            data_file = self._default_data_file(plugin)
+            self._migrate_legacy(data_file)
         self.data_file = data_file
         self._cache: dict[str, Any] | None = None
 
+    @staticmethod
+    def _default_data_file(plugin) -> str:
+        """条款状态放在插件目录之外,否则更新插件时会被整个目录替换掉。
+
+        优先级: AstrBot 的 plugin_data 目录 > 插件自带 get_data_path()
+        > 插件目录内 data/(最后兜底,旧版本才走这里)。
+        """
+        base = None
+        try:
+            from astrbot.core.utils.astrbot_path import (
+                get_astrbot_plugin_data_path,
+            )
+
+            base = os.path.join(
+                get_astrbot_plugin_data_path(), "daily_limit_plus"
+            )
+        except Exception:
+            base = None
+        if base is None and hasattr(plugin, "get_data_path"):
+            try:
+                base = plugin.get_data_path()
+            except Exception:
+                base = None
+        if base is None:
+            base = os.path.join(os.path.dirname(__file__), "..", "data")
+        return os.path.join(base, "user_terms.json")
+
+    @staticmethod
+    def _migrate_legacy(data_file: str) -> None:
+        """把旧版存在插件目录里的签署状态搬到新位置(只搬一次)。"""
+        legacy = os.path.join(
+            os.path.dirname(__file__), "..", "data", "user_terms.json"
+        )
+        if os.path.abspath(legacy) == os.path.abspath(data_file):
+            return
+        if os.path.exists(data_file) or not os.path.exists(legacy):
+            return
+        try:
+            os.makedirs(os.path.dirname(data_file), exist_ok=True)
+            with open(legacy, "r", encoding="utf-8") as src:
+                content = src.read()
+            with open(data_file, "w", encoding="utf-8") as dst:
+                dst.write(content)
+        except OSError:
+            # 迁移失败不阻断启动,下一次签署会重新落盘到新位置
+            return
     # ------------------------------------------------------------------ #
     # 配置与存储
     # ------------------------------------------------------------------ #

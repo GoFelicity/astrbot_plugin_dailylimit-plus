@@ -1611,17 +1611,35 @@ class DailyLimitPlugin(star.Star):
             return False
 
         # 空提示词(纯空白)不触发 LLM,也不计数;
-        # 但纯图片/表情包/语音消息的 prompt 天然为空,媒体放在
-        # image_urls / audio_urls 里,不能当成"空消息"拦掉。
+        # 但纯图片/表情包/语音/文件消息的 prompt 天然为空,内容可能放在
+        # image_urls / audio_urls,也可能已经被 AstrBot 转成
+        # extra_user_content_parts(例如主模型不支持图片时先走图片描述,
+        # 之后 image_urls 会被清空,只剩 <image_caption> 文本)。
+        # 只要请求里还有非空内容,就不能当成"空消息"拦掉。
         prompt = getattr(req, "prompt", None)
-        if prompt is not None and not str(prompt).strip():
-            has_media = bool(
-                getattr(req, "image_urls", None) or getattr(req, "audio_urls", None)
-            )
-            if not has_media:
-                return False
+        if (
+            prompt is not None
+            and not str(prompt).strip()
+            and not self._request_has_payload(req)
+        ):
+            return False
 
         return True
+
+    def _request_has_payload(self, req: ProviderRequest) -> bool:
+        """prompt 为空时,判断请求里是否还有图片/语音/其他内容块。"""
+        if getattr(req, "image_urls", None) or getattr(req, "audio_urls", None):
+            return True
+        for part in getattr(req, "extra_user_content_parts", None) or ():
+            if isinstance(part, dict):
+                if part.get("type") != "text" or str(part.get("text", "")).strip():
+                    return True
+                continue
+            if getattr(part, "type", None) != "text":
+                return True
+            if str(getattr(part, "text", "")).strip():
+                return True
+        return False
 
     def _is_exempt_user(self, user_id: int) -> bool:
         """检查用户是否为豁免用户"""
