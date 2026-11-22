@@ -109,6 +109,16 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(self.plugin.redis.strings, {})
         self.assertEqual(self.plugin.redis.lists, {})
 
+    def test_int_exempt_id_is_recognized(self):
+        """面板把 ID 存成数字时,豁免也要生效。"""
+        plugin = make_plugin(updates={"exempt_users": [99]})
+        self.assertTrue(plugin._is_exempt_user(99))
+        self.assertTrue(plugin._is_exempt_user("99"))
+        allowed, event = request(plugin, user="99")
+        self.assertTrue(allowed)
+        self.assertFalse(event.stopped)
+        self.assertEqual(plugin.redis.strings, {})
+
     def test_skip_and_empty_prompt_stop_without_counting(self):
         for text, prompt in [("#ignored", "hello"), ("hello", " ")]:
             with self.subTest(text=text):

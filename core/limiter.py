@@ -136,7 +136,7 @@ class Limiter:
             limits = self.config["limits"]
 
             # Preserve exemption, time-window and priority-user precedence.
-            if user_id_str in limits["exempt_users"]:
+            if user_id_str in {str(item) for item in limits["exempt_users"]}:
                 return float("inf")
             time_period_limit = self.get_current_time_period_limit()
             if time_period_limit is not None:

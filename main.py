@@ -1233,7 +1233,7 @@ class DailyLimitPlugin(star.Star):
         limits_cfg = self.config["limits"]
 
         # 优先: 豁免用户(无限)
-        if user_id_str in limits_cfg.get("exempt_users", []):
+        if user_id_str in {str(item) for item in limits_cfg.get("exempt_users", [])}:
             return float("inf")
 
         # 时间段限制(优先级最高)
@@ -1268,7 +1268,7 @@ class DailyLimitPlugin(star.Star):
         user_id_str = str(user_id)
         limits_cfg = self.config["limits"]
 
-        if user_id_str in limits_cfg.get("exempt_users", []):
+        if user_id_str in {str(item) for item in limits_cfg.get("exempt_users", [])}:
             return float("inf")
         try:
             time_period_limit = self.time_period_mgr.get_current_time_period_limit()
@@ -1643,7 +1643,8 @@ class DailyLimitPlugin(star.Star):
 
     def _is_exempt_user(self, user_id: int) -> bool:
         """检查用户是否为豁免用户"""
-        return str(user_id) in self.config["limits"]["exempt_users"]
+        exempt = self.config["limits"].get("exempt_users", []) or []
+        return str(user_id).strip() in {str(item).strip() for item in exempt}
 
     def _get_usage_info(self, user_id: int, group_id: int | None) -> tuple:
         """

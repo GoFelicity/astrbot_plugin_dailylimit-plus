@@ -40,6 +40,9 @@ class ConfigLoader:
             bool: 加载成功返回True，失败返回False
         """
         with self.lock:
+            # 面板/JSON 里的 ID 可能是数字,统一成字符串,否则
+            # `str(user_id) in exempt_users` 永远匹配不到。
+            self.normalize_id_lists()
             # Build complete maps before publishing, preserving existing aliases.
             group_limits, user_limits, group_modes = {}, {}, {}
             self.parse_group_limits(group_limits)
@@ -78,6 +81,20 @@ class ConfigLoader:
         )
 
         return True
+
+    def normalize_id_lists(self):
+        """把豁免/优先用户列表统一成去空白的字符串列表(原地修改)。"""
+        limits = self.plugin.config.get("limits") or {}
+        for key in ("exempt_users", "priority_users"):
+            values = limits.get(key)
+            if isinstance(values, list):
+                limits[key] = [
+                    str(item).strip() for item in values if str(item).strip()
+                ]
+            elif values in (None, ""):
+                limits[key] = []
+            else:
+                limits[key] = [str(values).strip()]
 
     def parse_limits_config(
         self, config_key: str, limits_dict: dict, limit_type: str
