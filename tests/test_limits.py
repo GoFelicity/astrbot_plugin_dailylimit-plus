@@ -1,6 +1,7 @@
 """Regression tests for loaded limit state and enabled time-period selection."""
 
 import asyncio
+import types
 import unittest
 from unittest.mock import patch
 
@@ -115,6 +116,20 @@ class RequestTests(unittest.TestCase):
                 self.assertFalse(allowed)
                 self.assertTrue(event.stopped)
                 self.assertEqual(self.plugin.redis.strings, {})
+
+    def test_media_only_message_passes_through(self):
+        """纯图片/语音消息的 prompt 为空,但带媒体时不能拦掉。"""
+        for media in (
+            {"image_urls": ["https://example.com/a.png"]},
+            {"audio_urls": ["https://example.com/a.amr"]},
+        ):
+            with self.subTest(media=media):
+                plugin = make_plugin()
+                event = Event("20")
+                req = types.SimpleNamespace(prompt="", **media)
+                allowed = asyncio.run(plugin.on_llm_request(event, req))
+                self.assertTrue(allowed)
+                self.assertFalse(event.stopped)
 
 
 class TimePeriodTests(unittest.TestCase):

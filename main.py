@@ -1610,10 +1610,16 @@ class DailyLimitPlugin(star.Star):
         if self._should_skip_message(event.message_str or ""):
             return False
 
-        # 空提示词(纯空白)不触发 LLM,也不计数
+        # 空提示词(纯空白)不触发 LLM,也不计数;
+        # 但纯图片/表情包/语音消息的 prompt 天然为空,媒体放在
+        # image_urls / audio_urls 里,不能当成"空消息"拦掉。
         prompt = getattr(req, "prompt", None)
         if prompt is not None and not str(prompt).strip():
-            return False
+            has_media = bool(
+                getattr(req, "image_urls", None) or getattr(req, "audio_urls", None)
+            )
+            if not has_media:
+                return False
 
         return True
 
