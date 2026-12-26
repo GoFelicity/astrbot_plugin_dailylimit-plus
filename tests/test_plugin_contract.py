@@ -83,6 +83,25 @@ class PluginContractTests(unittest.TestCase):
             event.result.index("1️⃣ 🏆 豁免用户"), event.result.index("2️⃣ ⏰ 时间段限制")
         )
 
+    def test_limit_set_requires_admin(self):
+        tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "limit_set":
+                decorators = [ast.unparse(item) for item in node.decorator_list]
+                self.assertTrue(
+                    any("permission_type" in item and "ADMIN" in item for item in decorators),
+                    decorators,
+                )
+                return
+        self.fail("limit_set not found")
+
+    def test_normal_user_check_uses_framework_admin(self):
+        source = (ROOT / "main.py").read_text(encoding="utf-8")
+        marker = 'if not allow_normal_check:'
+        start = source.index(marker)
+        block = source[start : start + 300]
+        self.assertIn("event.is_admin()", block)
+
     def test_update_message_points_to_maintenance_repository(self):
         plugin = make_plugin()
         plugin.config["version_check"] = {"enabled": True}

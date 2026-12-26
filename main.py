@@ -2125,8 +2125,8 @@ class DailyLimitPlugin(star.Star):
             # 如果不允许普通用户查询，检查用户是否是管理员
             # 注意：这里的管理员检查逻辑是简单示例，实际项目中可能需要更复杂的权限检查
             if not allow_normal_check:
-                # 这里假设只有在admin_users列表中的用户才能查询
-                if str(user_id) not in self.admin_users:
+                # 权限按框架判定（与上游 v3.0.0 安全修复一致），admin_users 仅用于通知
+                if not event.is_admin():
                     event.set_result(MessageEventResult().message("您没有权限查询使用限制"))
                     return
 
@@ -2843,6 +2843,7 @@ class DailyLimitPlugin(star.Star):
         """显示详细帮助信息（仅管理员）"""
         help_msg = self.help_manager.build_full_help()
         event.set_result(MessageEventResult().message(help_msg))
+    @filter.permission_type(PermissionType.ADMIN)
     @limit_command_group.command("set")
     async def limit_set(
         self, event: AstrMessageEvent, user_id: str = None, limit: int = None
