@@ -68,6 +68,7 @@ from .core.storage import StorageError, Store
 from .core.token_tracker import TokenTracker
 from .core.user_terms import UserTerms
 from .core.vip_manager import VipManager
+from .core.webhook_server import AfdianWebhookServer
 
 PLUGIN_NAME = "daily_limit_plus"
 PAGE_HINT = "WebUI → 插件页（/plugin-view/daily_limit_plus/dashboard）"
@@ -119,6 +120,7 @@ class DailyLimitPlugin(Star):
         self._exceed_throttle = NotificationThrottle()
         self._edit_lock = asyncio.Lock()
         self._maintenance_task: asyncio.Task | None = None
+        self._webhook_server: AfdianWebhookServer | None = None
         self._page_leases = 0
         self._leases_drained = asyncio.Event()
         self._leases_drained.set()
@@ -160,6 +162,7 @@ class DailyLimitPlugin(Star):
         self._maintenance_task = asyncio.create_task(
             self._maintenance_loop(), name="daily_limit_maintenance"
         )
+        self._start_webhook_server()
         logger.info(
             f"[daily_limit] {self.plugin_version} 已就绪 "
             f"(迁移状态: {self.migration_state}; "
@@ -169,6 +172,9 @@ class DailyLimitPlugin(Star):
     async def terminate(self) -> None:
         """Revoke readiness first, then close resources with a bound."""
         self.ready = False
+        if self._webhook_server is not None:
+            self._webhook_server.stop()
+            self._webhook_server = None
         if self._maintenance_task is not None:
             self._maintenance_task.cancel()
             try:
@@ -186,6 +192,29 @@ class DailyLimitPlugin(Star):
             logger.warning("[daily_limit] Page 请求未在期限内结束，强制关闭存储")
         await self.store.close()
         logger.info("[daily_limit] 插件已终止")
+
+    def _start_webhook_server(self) -> None:
+        """Plus: 启动爱发电 Webhook 入口（沿用 v2 的 host/port/path）。"""
+        afdian = self.config.get("afdian", {}) or {}
+        if not afdian.get("enabled", True):
+            self.logger.log_info("爱发电 Webhook 未启用（afdian.enabled=false）")
+            return
+        ws = self.config.get("web_server", {}) or {}
+        host = str(ws.get("host") or "0.0.0.0")
+        try:
+            port = int(ws.get("port") or 10245)
+        except (TypeError, ValueError):
+            port = 10245
+        path = str(afdian.get("webhook_path") or "/afdian_webhook")
+        try:
+            server = AfdianWebhookServer(self, host, port, path)
+            server.start()
+            self._webhook_server = server
+            self.logger.log_info(
+                "爱发电 Webhook 已监听: http://{}:{}{}", host, server.bound_port, path
+            )
+        except Exception as exc:  # noqa: BLE001 - 端口占用等不影响主流程
+            self.logger.log_error("启动爱发电 Webhook 失败: {}", str(exc))
 
     async def _maintenance_loop(self) -> None:
         """Batch cleanup of expired blocks and stale buckets/history."""

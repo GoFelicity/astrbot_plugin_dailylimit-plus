@@ -13,7 +13,7 @@
 ## Plus 版特性（相对上游 3.0）
 
 - **订阅制额度（VIP）**：普通 / 月度 / 季度三档，每日额度分别取 `limits.default_daily_limit`、`vip.monthly_daily_limit`（默认 150）、`vip.quarterly_daily_limit`（默认 200）；到期自动降级。
-- **爱发电对接**：`afdian` 配置生成带 QQ 号的专属赞助链接（`/sponsor`）；`/my` 或超额时主动调用爱发电 API 核验已付订单并自动升级（订单幂等，同一订单只发一次）。旧的独立 Webhook 端口不随 3.0 提供。
+- **爱发电对接**：`afdian` 配置生成带 QQ 号的专属赞助链接（`/sponsor`）；`/my` 或超额时主动调用爱发电 API 核验已付订单并自动升级（订单幂等，同一订单只发一次）。**Webhook 保留**：沿用 `web_server.host/port`（默认 `0.0.0.0:10245`）与 `afdian.webhook_path`（默认 `/afdian_webhook`），响应格式与 v2 相同（`ec/em/data`）；仅保留 webhook 入口，旧 Web 管理面板不再提供。
 - **群白名单无限**：`vip.unlimited_group_ids` 内的群不限制、不计数、不预检（`/my` 显示「群白名单 · 无限」）。
 - **用户条款**：`user_terms` 配置 + `/terms help|status|reset|publish`；首次触发发条款，回复同意语后放行。
 - **Token 统计**：`on_llm_response` 记录单用户今日/本月 token（`token_stats.json`），`/my` 展示；`limits.show_token_usage` 可关闭。

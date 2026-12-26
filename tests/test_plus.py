@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import json
 import shutil
 import unittest
+import urllib.request
 from pathlib import Path
 
 try:
@@ -251,6 +253,71 @@ class TestAfdianActiveVerify(PlusCase):
         self.assertFalse(second.stopped)
         self.assertEqual(used, 2)
         self.assertGreaterEqual(calls["verify"], 1)
+
+
+class TestAfdianWebhookServer(PlusCase):
+    def test_webhook_keeps_v2_contract_and_upgrades(self):
+        async def scenario():
+            plugin = build_plugin()
+            plugin.config["afdian"].update(
+                {
+                    "enabled": True,
+                    "monthly_plan_id": "plan_m",
+                    "quarterly_plan_id": "plan_q",
+                    "webhook_path": "/afdian_webhook",
+                    "webhook_token": "",
+                }
+            )
+            plugin.config["web_server"] = {"host": "127.0.0.1", "port": 0}
+            await plugin.initialize()
+            await plugin.limit_migration_fresh(admin_event())
+            port = plugin._webhook_server.bound_port
+            base = f"http://127.0.0.1:{port}/afdian_webhook"
+
+            def _get(url):
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(url, timeout=5) as r:
+                    return json.loads(r.read().decode("utf-8"))
+
+            def _post(url, payload):
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(req, timeout=5) as r:
+                    return json.loads(r.read().decode("utf-8"))
+
+            probe = await asyncio.to_thread(_get, base + "/test")
+            bad = await asyncio.to_thread(_post, base, {"data": {"order": {"status": 2}}})
+            good = await asyncio.to_thread(
+                _post,
+                base,
+                {
+                    "data": {
+                        "type": "order",
+                        "order": {
+                            "out_trade_no": "order-1",
+                            "plan_id": "plan_m",
+                            "remark": "qq=20",
+                            "status": 2,
+                        },
+                    }
+                },
+            )
+            level = plugin.vip_manager.describe_user("20")["vip_level"]
+            await plugin.terminate()
+            return probe, bad, good, level
+
+        probe, bad, good, level = asyncio.run(scenario())
+        self.assertTrue(probe.get("ok"))
+        self.assertEqual(bad.get("ec"), 400)
+        self.assertEqual(good.get("ec"), 200)
+        self.assertEqual(good.get("em"), "ok")
+        self.assertEqual(good.get("data", {}).get("vip_level"), "monthly")
+        self.assertEqual(level, "monthly")
 
 
 if __name__ == "__main__":

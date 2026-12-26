@@ -564,5 +564,23 @@
         "group": "用户条款"
       }
     }
+  },
+  "web_server": {
+    "description": "爱发电 Webhook 服务（仅保留 Webhook 入口，沿用 v2 端口）",
+    "type": "object",
+    "items": {
+      "host": {
+        "description": "监听地址",
+        "type": "string",
+        "default": "0.0.0.0",
+        "hint": "v3 只提供 /afdian_webhook 入口，不再有 Web 管理面板；默认 0.0.0.0 与 v2 一致"
+      },
+      "port": {
+        "description": "监听端口",
+        "type": "int",
+        "default": 10245,
+        "hint": "与 v2 一致，默认 10245"
+      }
+    }
   }
 }

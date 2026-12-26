@@ -4,13 +4,13 @@
 
 - **基线** - 采用上游 `CherrySakura0321/astrbot_plugin_dailylimit` v3.0.0（SQLite 存储、宿主原生插件页、迁移确认门，要求 AstrBot >=4.27）
 - **订阅制额度** - 保留 VIP 三档（普通/月度/季度）每日额度；配额解析接入 `QuotaService` 的每用户默认额度（`default_limit_resolver`）
-- **爱发电** - 保留 `/sponsor`、主动核验订单（超额时与 `/my` 触发）与幂等升级；移除旧独立 Web 服务，故不再提供旧 HTTP Webhook 入口
+- **爱发电** - 保留 `/sponsor`、主动核验订单（超额时与 `/my` 触发）与幂等升级；**保留 Webhook 入口**：沿用 `web_server.host/port`（默认 `0.0.0.0:10245`）与 `afdian.webhook_path`（默认 `/afdian_webhook`），`ec/em/data` 响应格式与 v2 相同（仅 webhook，不含旧 Web 管理面板）
 - **群白名单** - `vip.unlimited_group_ids` 内群组直接放行、不计数
 - **用户条款** - 移植内置 `core/user_terms.py` 与 `/terms` 管理指令；未签署拦截
 - **Token 统计** - 移植 `core/token_tracker.py`、新增 `on_llm_response` 记录、`/my` 展示今日/本月 token
 - **命令** - 新增 `/my`、`/sponsor`；管理帮助同步
 - **插件标识** - `name` 保持 `daily_limit_plus`；数据目录 `data/plugin_data/daily_limit_plus/`，沿用 v2 的 `user_data.json` 等 JSON
-- **测试** - 上游 116 项 + 新增 Plus 8 项（VIP 限额/过期降级、群白名单、条款签署、token、`/my`、`/sponsor`、爱发电核验重试）全部通过
+- **测试** - 上游 116 项 + 新增 Plus 9 项（VIP 限额/过期降级、群白名单、条款签署、token、`/my`、`/sponsor`、爱发电核验重试、Webhook 契约与升级）共 125 项全部通过
 
 ### v3.0.0（2026.11.28）
 
