@@ -284,6 +284,7 @@ class RulesSnapshot:
         user_id: str,
         group_id: str | None,
         now_text: str,
+        default_limit: int | None = None,
     ) -> tuple[int, str, TimeWindow | None]:
         """Resolve the effective budget, its source label and active window.
 
@@ -293,13 +294,16 @@ class RulesSnapshot:
 
         Args:
             now_text: One ``HH:MM`` reading taken once per request.
+            default_limit: Optional per-user default (Plus VIP tier); when
+                omitted the global ``default_daily_limit`` applies.
         """
+        fallback = self.default_daily_limit if default_limit is None else default_limit
         window = self.window_at(now_text)
         if window is not None:
             return window.limit, "time_period", window
         if self.is_priority(user_id):
             return (
-                self.user_limits.get(user_id, self.default_daily_limit),
+                self.user_limits.get(user_id, fallback),
                 "priority",
                 None,
             )
@@ -307,7 +311,7 @@ class RulesSnapshot:
             return self.user_limits[user_id], "user", None
         if group_id and str(group_id) in self.group_limits:
             return self.group_limits[str(group_id)], "group", None
-        return self.default_daily_limit, "default", None
+        return fallback, "default", None
 
     def skip_message(self, message_str: str) -> bool:
         """Whether the message text starts with any skip pattern."""

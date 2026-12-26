@@ -41,7 +41,10 @@ from .core import migration as migration_mod
 from .core import page as page_mod
 from .core import render
 from .core.actions import ActionError, ConfigActions
+from .core.afdian_webhook import AfdianWebhookHandler
 from .core.cycles import parse_reset_time
+from .core.json_store import JsonStore
+from .core.logger import Logger
 from .core.notify import (
     NotificationThrottle,
     build_block_notice,
@@ -62,9 +65,12 @@ from .core.rules import (
 from .core.security import AbuseGuard
 from .core.stats import QueryError, StatsService
 from .core.storage import StorageError, Store
+from .core.token_tracker import TokenTracker
+from .core.user_terms import UserTerms
+from .core.vip_manager import VipManager
 
-PLUGIN_NAME = "daily_limit"
-PAGE_HINT = "WebUI → 插件页（/plugin-view/daily_limit/dashboard）"
+PLUGIN_NAME = "daily_limit_plus"
+PAGE_HINT = "WebUI → 插件页（/plugin-view/daily_limit_plus/dashboard）"
 REMAINDER_ALERTS = (1, 3, 5)
 _PAGE_LEASE_TIMEOUT = 5.0
 
@@ -76,6 +82,7 @@ class DailyLimitPlugin(Star):
         super().__init__(context)
         self.context = context
         self.config = config
+        self.logger = Logger(self)
 
         # The host loads metadata before construction; the version is part of
         # the plugin identity and must be present.
@@ -95,8 +102,16 @@ class DailyLimitPlugin(Star):
         self._rules: RulesSnapshot = build_rules_snapshot(
             config.get("limits", {}), config.get("security", {})
         )
-        self.store = Store(self._resolve_data_dir() / "dailylimit.sqlite3")
-        self.quota = QuotaService(self.store)
+        self._data_dir = self._resolve_data_dir()
+        self.store = Store(self._data_dir / "dailylimit.sqlite3")
+        self.json_store = JsonStore(self, file_path=str(self._data_dir / "user_data.json"))
+        self.vip_manager = VipManager(self, self.json_store)
+        self.afdian_handler = AfdianWebhookHandler(self, self.vip_manager)
+        self.token_tracker = TokenTracker(self, data_dir=str(self._data_dir))
+        self.user_terms = UserTerms(self)
+        self.quota = QuotaService(
+            self.store, default_limit_resolver=self.vip_manager.get_user_limit
+        )
         self.guard = AbuseGuard(self.store)
         self.stats = StatsService(store=self.store, rules=self._rules)
         self.actions = ConfigActions(self)
@@ -123,6 +138,10 @@ class DailyLimitPlugin(Star):
         data_dir = Path(StarTools.get_data_dir(PLUGIN_NAME))
         data_dir.mkdir(parents=True, exist_ok=True)
         return data_dir
+
+    def get_data_path(self) -> str:
+        """Data dir used by the Plus JSON stores (vip/terms/token)."""
+        return str(self._data_dir)
 
     async def initialize(self) -> None:
         """Open storage and publish rules; failures leave the plugin not
@@ -277,6 +296,19 @@ class DailyLimitPlugin(Star):
         if rules.is_exempt(user_id):
             return
 
+        # Plus: 群白名单（vip.unlimited_group_ids）→ 不限制、不计数、不预检
+        if self._is_unlimited_group(event):
+            return
+
+        # Plus: 用户条款（未签署先发条款并拦下本次请求）
+        if getattr(self, "user_terms", None) is not None:
+            allowed, terms_message = self.user_terms.check(event)
+            if not allowed:
+                if terms_message:
+                    await self._safe_send_plain(event, terms_message)
+                event.stop_event()
+                return
+
         if rules.skip_message(event.message_str):
             # Preserved semantics: intercepted and not counted.
             event.stop_event()
@@ -369,8 +401,23 @@ class DailyLimitPlugin(Star):
             return
 
         if decision.outcome == EXCEEDED:
-            await self._handle_exceeded(event, decision, user_id, group_id, rules)
-            return
+            # Plus: 被拒前主动核验一次爱发电订单（新付款可立即升级）
+            if await self._verify_afdian_for_user(user_id):
+                try:
+                    decision = await self.quota.admit_request(
+                        rules, user_id, group_id, now
+                    )
+                except StorageError as exc:
+                    logger.error(f"[daily_limit] 记账失败，拒绝请求: {exc}")
+                    event.stop_event()
+                    await self._safe_send_plain(
+                        event,
+                        "⚠️ 额度存储暂不可用，本次请求未记账，已按安全策略拒绝。请稍后再试。",
+                    )
+                    return
+            if decision.outcome == EXCEEDED:
+                await self._handle_exceeded(event, decision, user_id, group_id, rules)
+                return
 
         if decision.remaining in REMAINDER_ALERTS:
             await self._send_to_event(
@@ -408,6 +455,69 @@ class DailyLimitPlugin(Star):
         if cooldown_enabled:
             self._exceed_throttle.mark(throttle_key, now_ts)
 
+    @filter.on_llm_response()
+    async def on_llm_response(self, event: AstrMessageEvent, response) -> None:
+        """Plus: 记录单用户 token 消耗（今日/本月）。"""
+        try:
+            usage = getattr(response, "usage", None)
+            if usage is None:
+                return
+            prompt_tokens = int(getattr(usage, "input_other", 0) or 0)
+            cached_tokens = int(getattr(usage, "input_cached", 0) or 0)
+            completion_tokens = int(getattr(usage, "output", 0) or 0)
+            user_id = str(event.get_sender_id() or "")
+            if not user_id:
+                return
+            self.token_tracker.record(
+                user_id=user_id,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cached_tokens=cached_tokens,
+            )
+        except Exception as exc:  # noqa: BLE001 - token 统计失败不影响回复
+            self.logger.log_error("记录 token 失败: {}", str(exc))
+
+    @staticmethod
+    def _format_tokens(value: int) -> str:
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            return "0"
+        if value >= 1_000_000:
+            return f"{value / 1_000_000:.2f}M"
+        if value >= 1_000:
+            return f"{value / 1_000:.1f}K"
+        return str(value)
+
+    def _build_token_line(self, user_id: str, with_month: bool = True) -> str:
+        """Plus: /my 的 token 展示行（受 limits.show_token_usage 控制）。"""
+        if not user_id:
+            return ""
+        if not self.config.get("limits", {}).get("show_token_usage", True):
+            return ""
+        tracker = getattr(self, "token_tracker", None)
+        if tracker is None:
+            return ""
+        try:
+            today = tracker.get_today(str(user_id))
+            if today.get("calls", 0) == 0:
+                return "\n🔥 今日 token: 0"
+            line = (
+                f"\n🔥 今日 token: {self._format_tokens(today['total'])} "
+                f"(输入 {self._format_tokens(today['input'])} + "
+                f"输出 {self._format_tokens(today['output'])}，"
+                f"{today['calls']} 次调用)"
+            )
+            if not with_month:
+                return line
+            month = tracker.get_month(str(user_id))
+            return line + (
+                f"\n📈 本月累计: {self._format_tokens(month['total'])} "
+                f"({month['calls']} 次)"
+            )
+        except Exception:  # noqa: BLE001
+            return ""
+
     async def _safe_send_plain(self, event: AstrMessageEvent, text: str) -> None:
         """Send a plain notice inside a hook without letting send failures escape."""
         try:
@@ -428,6 +538,39 @@ class DailyLimitPlugin(Star):
                 await event.send(MessageChain().message(text))
         except Exception as exc:  # noqa: BLE001 - denial already happened
             logger.warning(f"[daily_limit] 发送提示失败（拦截仍生效）: {exc}")
+
+    async def _verify_afdian_for_user(self, user_id: str, *, force: bool = False) -> bool:
+        """Plus: 主动核验爱发电订单，升级成功返回 True。"""
+        if not self.config.get("afdian", {}).get("enabled", True):
+            return False
+        try:
+            result = await self.afdian_handler.verify_user_payment(
+                str(user_id), force=force
+            )
+        except Exception as exc:  # noqa: BLE001 - 核验失败不阻断主流程
+            self.logger.log_error(
+                "爱发电主动核验异常(用户 {}): {}", user_id, str(exc)
+            )
+            return False
+        if result.get("upgraded"):
+            self.logger.log_info(
+                "用户 {} 主动核验后升级: {}", user_id, result.get("reason")
+            )
+            return True
+        return False
+
+    def _is_unlimited_group(self, event: AstrMessageEvent) -> bool:
+        """Plus: 当前群是否在 vip.unlimited_group_ids 白名单中。"""
+        try:
+            if event.get_message_type() != MessageType.GROUP_MESSAGE:
+                return False
+            group_id = str(event.get_group_id() or "")
+            if not group_id:
+                return False
+            whitelist = self.config.get("vip", {}).get("unlimited_group_ids", []) or []
+            return group_id in {str(item) for item in whitelist}
+        except Exception:  # noqa: BLE001
+            return False
 
     async def _notify_abuse(
         self, user_id: str, reason: str, block_info, rules: RulesSnapshot
@@ -485,6 +628,11 @@ class DailyLimitPlugin(Star):
         if not allow_normal and not event.is_admin():
             event.set_result(MessageEventResult().message("您没有权限查询使用限制"))
             return
+        if self._is_unlimited_group(event):
+            event.set_result(
+                MessageEventResult().message("📊 本群在 Plus 群白名单内：不限制、不计数。")
+            )
+            return
         if self.migration_state == migration_mod.STATE_PENDING:
             event.set_result(
                 MessageEventResult().message(
@@ -504,6 +652,257 @@ class DailyLimitPlugin(Star):
             MessageEventResult().message(render.build_status_message(rules, view))
         )
 
+    # ------------------------------------------------------------------
+    # Plus: 订阅 / 赞助 / 条款
+    # ------------------------------------------------------------------
+
+    @filter.command("my")
+    async def my_status(self, event: AstrMessageEvent):
+        """/my - 查看当前用户订阅与今日额度（Plus）"""
+        if not self.ready:
+            event.set_result(MessageEventResult().message("插件尚未就绪，请稍后再试"))
+            return
+        user_id = str(event.get_sender_id())
+        verify_note = ""
+        if await self._verify_afdian_for_user(user_id, force=True):
+            verify_note = "🎉 检测到新订单，已自动升级！"
+        info = self.vip_manager.describe_user(user_id)
+        level = info["vip_level"]
+        level_label = {
+            "normal": "普通用户",
+            "monthly": "月度会员",
+            "quarterly": "季度会员",
+        }.get(level, level)
+        expire_text = info.get("vip_expire") or "—"
+        group_id = (
+            str(event.get_group_id())
+            if event.get_message_type() == MessageType.GROUP_MESSAGE
+            else None
+        )
+        rules = self.rules
+        try:
+            view = await self.quota.status_view(
+                rules, user_id, group_id, datetime.datetime.now()
+            )
+        except StorageError:
+            event.set_result(MessageEventResult().message("存储暂不可用，请稍后再试"))
+            return
+
+        unlimited_group = self._is_unlimited_group(event)
+        if unlimited_group or view.exempt:
+            usage_text = "📊 今日：无限（不计数）"
+            bar_line = ""
+            remaining_text = "无限"
+            mode_text = "群白名单" if unlimited_group else "豁免"
+        else:
+            limit = view.limit or 0
+            usage = view.usage
+            bar_line = (
+                f"📈 {render.generate_progress_bar(usage, limit)}" if limit > 0 else ""
+            )
+            usage_text = f"📊 今日已使用：{usage}/{limit} 次"
+            remaining_text = f"{view.remaining} 次"
+            mode_text = view.bucket_desc
+        lines = [
+            f"📋 我的订阅状态（QQ: {user_id}）",
+            "═════════════════════",
+            f"👑 等级：{level_label}",
+            f"📅 到期：{expire_text}",
+            f"🏷️ 口径：{mode_text}",
+            usage_text,
+        ]
+        if bar_line:
+            lines.append(bar_line)
+        lines.append(f"🎯 剩余：{remaining_text}")
+        token_line = self._build_token_line(user_id)
+        if token_line:
+            lines.append(token_line.lstrip("\n"))
+        if verify_note:
+            lines.append(verify_note)
+        if level == "normal" and self.config.get("afdian", {}).get("sponsor_url"):
+            lines.append("💝 想要更多额度？发送 /sponsor 查看赞助方式")
+        event.set_result(MessageEventResult().message("\n".join(lines)))
+
+    @filter.command("sponsor")
+    async def sponsor_info(self, event: AstrMessageEvent):
+        """/sponsor - 显示爱发电赞助链接与说明（Plus）"""
+        afdian = self.config.get("afdian", {}) or {}
+        url = afdian.get("sponsor_url", "https://afdian.com")
+        monthly_base = afdian.get("monthly_url", "")
+        quarterly_base = afdian.get("quarterly_url", "")
+        monthly_sku_id = afdian.get("monthly_sku_id", "")
+        quarterly_sku_id = afdian.get("quarterly_sku_id", "")
+        monthly_price = afdian.get("monthly_price", "¥ 9.9/月")
+        quarterly_price = afdian.get("quarterly_price", "¥ 24.9/季")
+        normal_limit = self.vip_manager.get_daily_limit_by_level(
+            VipManager.LEVEL_NORMAL
+        )
+        monthly_limit = self.vip_manager.get_daily_limit_by_level(
+            VipManager.LEVEL_MONTHLY
+        )
+        quarterly_limit = self.vip_manager.get_daily_limit_by_level(
+            VipManager.LEVEL_QUARTERLY
+        )
+        user_id = str(event.get_sender_id())
+        monthly_url = (
+            self.afdian_handler.build_sponsor_url(
+                monthly_base, user_id, sku_id=monthly_sku_id
+            )
+            if monthly_base
+            else ""
+        )
+        quarterly_url = (
+            self.afdian_handler.build_sponsor_url(
+                quarterly_base, user_id, sku_id=quarterly_sku_id
+            )
+            if quarterly_base
+            else ""
+        )
+        sponsor_cfg = self.config.get("sponsor_text", {}) or {}
+        defaults = {
+            "title": "💝 赞助支持，获得更多 AI 调用额度",
+            "description": "赞助后立即解锁更高额度，支持月/季付",
+            "free_tier": "🌟 免费用户：每日 {limit} 次",
+            "monthly_tier": "📅 月度会员（{price}）：每日 {limit} 次",
+            "quarterly_tier": "📆 季度会员（{price}）：每日 {limit} 次",
+            "group_tip": "⭐ 群白名单用户：无限次",
+            "footer": "💡 付款后回复任意消息自动激活 / 调 /my 手动核验",
+        }
+
+        def _fmt(key, **kwargs):
+            tpl = str(sponsor_cfg.get(key) or defaults[key])
+            try:
+                return tpl.format(
+                    limit=kwargs.get("limit", ""), price=kwargs.get("price", "")
+                )
+            except (KeyError, IndexError):
+                return tpl
+
+        msg_lines = [
+            _fmt("title"),
+            "═════════════════════",
+            _fmt("free_tier", limit=normal_limit),
+            _fmt("monthly_tier", limit=monthly_limit, price=monthly_price),
+            _fmt("quarterly_tier", limit=quarterly_limit, price=quarterly_price),
+            "",
+            "🎁 你的专属付款链接（已自动带上你的 QQ 号，无需再填备注）：",
+        ]
+        if monthly_url:
+            msg_lines.append(f"  📅 月度：{monthly_url}")
+        if quarterly_url:
+            msg_lines.append(f"  📆 季度：{quarterly_url}")
+        if not monthly_url and not quarterly_url:
+            msg_lines.append(f"  🔗 爱发电主页：{url}")
+        msg_lines += [
+            "",
+            _fmt("footer"),
+            "",
+            "📝 使用方式：",
+            "  1. 直接点击上方的链接完成付款（无需手动填备注）",
+            "  2. 付款后【下次调用 AI 时】插件会自动核验订单并升级额度",
+            "  3. 也可以发送 /my 主动触发核验，立即生效",
+            "",
+            "⚠️ 注意：",
+            "  · 链接已绑定你的 QQ 号，不要发给别人代付",
+            "  · 升级实时生效（下次 AI 调用时检测到新订单）",
+            "  · 同一订单只会处理一次，不会重复发放",
+            "  · 月度/季度会员到期后自动降级为普通用户",
+        ]
+        event.set_result(MessageEventResult().message("\n".join(msg_lines)))
+
+    # ------------------------------------------------------------------
+    # 内置子插件：用户条款（astrbot_plugin_user_terms 移植）
+    # ------------------------------------------------------------------
+
+    @filter.command_group("terms")
+    def terms_command_group(self):
+        """用户条款管理指令组"""
+
+    def _terms_enabled(self) -> bool:
+        return bool(getattr(self, "user_terms", None))
+
+    @filter.permission_type(PermissionType.ADMIN)
+    @terms_command_group.command("help")
+    async def terms_help(self, event: AstrMessageEvent):
+        """用户条款管理帮助"""
+        msg = (
+            "📜 用户条款管理\n"
+            "══════════════\n"
+            "/terms status [sid] - 查看签署状态与统计\n"
+            "/terms reset <sid> - 重置某目标（如 user:123 / group:456）\n"
+            "/terms publish <正文> - 发布新条款（所有人需重新签署）\n"
+            "/terms help - 显示本帮助\n\n"
+            "判定顺序：禁用 → 豁免 → 手动 SID → 生效范围"
+        )
+        event.set_result(MessageEventResult().message(msg))
+
+    @filter.permission_type(PermissionType.ADMIN)
+    @terms_command_group.command("status")
+    async def terms_status(self, event: AstrMessageEvent):
+        """查看条款签署状态"""
+        if not self._terms_enabled():
+            event.set_result(MessageEventResult().message("用户条款模块未加载"))
+            return
+        args = (event.message_str or "").split()
+        if len(args) >= 3:
+            detail = self.user_terms.describe(args[2])
+            text = (
+                f"📜 {detail['scope']}\n"
+                f"状态: {detail['status']}\n"
+                f"已提示: {'是' if detail['prompted'] else '否'}\n"
+                f"已签署: {'是' if detail['signed'] else '否'}"
+            )
+        else:
+            stats = self.user_terms.stats()
+            text = (
+                "📜 用户条款统计\n"
+                f"记录目标: {stats['total']}\n"
+                f"已签署: {stats['signed']}\n"
+                f"条款版本: {self.user_terms.revision()}"
+            )
+        event.set_result(MessageEventResult().message(text))
+
+    @filter.permission_type(PermissionType.ADMIN)
+    @terms_command_group.command("reset")
+    async def terms_reset(self, event: AstrMessageEvent):
+        """重置某目标的签署状态"""
+        if not self._terms_enabled():
+            event.set_result(MessageEventResult().message("用户条款模块未加载"))
+            return
+        parts = (event.message_str or "").split(maxsplit=2)
+        if len(parts) < 3:
+            event.set_result(
+                MessageEventResult().message("用法: /terms reset user:123456")
+            )
+            return
+        scope_id = parts[2].strip()
+        ok = self.user_terms.reset(scope_id)
+        event.set_result(
+            MessageEventResult().message(
+                f"✅ 已重置 {scope_id}" if ok else f"⚠️ 没有找到 {scope_id} 的记录"
+            )
+        )
+
+    @filter.permission_type(PermissionType.ADMIN)
+    @terms_command_group.command("publish")
+    async def terms_publish(self, event: AstrMessageEvent):
+        """发布新条款正文（所有人需重新签署）"""
+        if not self._terms_enabled():
+            event.set_result(MessageEventResult().message("用户条款模块未加载"))
+            return
+        parts = (event.message_str or "").split(maxsplit=2)
+        if len(parts) < 3 or not parts[2].strip():
+            event.set_result(
+                MessageEventResult().message("用法: /terms publish <正文>")
+            )
+            return
+        self.user_terms.publish(parts[2].strip())
+        event.set_result(
+            MessageEventResult().message(
+                f"✅ 已发布新条款（版本 {self.user_terms.revision()}），所有用户需重新签署"
+            )
+        )
+
     @filter.command("限制帮助")
     async def limit_help_all(self, event: AstrMessageEvent):
         """显示本插件所有指令及其帮助信息"""
@@ -513,6 +912,8 @@ class DailyLimitPlugin(Star):
                 "═════════════════════════\n\n"
                 "👤 用户指令（所有人可用）：\n"
                 "├── /limit_status - 查看您当前的使用状态和剩余次数\n"
+                "├── /my - 查看订阅等级、今日额度与 token 用量（Plus）\n"
+                "├── /sponsor - 查看赞助链接与说明（Plus）\n"
                 "└── /限制帮助 - 显示本帮助信息\n\n"
                 "👨‍💼 管理指令（/limit help 查看完整管理列表）：\n"
                 f"└── 管理界面：{PAGE_HINT}\n"

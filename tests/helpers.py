@@ -31,6 +31,9 @@ DEFAULT_CONFIG = {
         "stats_retention_days": 30,
     },
     "security": {"anti_abuse_enabled": False},
+    "vip": {"monthly_daily_limit": 150, "quarterly_daily_limit": 200, "unlimited_group_ids": []},
+    "afdian": {"enabled": False},
+    "user_terms": {"enabled": False},
 }
 
 

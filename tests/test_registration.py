@@ -82,7 +82,7 @@ class TestRealRegistration(unittest.TestCase):
         self.assertEqual(hooks[0].func.__name__, "on_llm_request")
 
     def test_page_routes_registered_once(self):
-        """Six fixed GET routes under /daily_limit/ are registered at build."""
+        """Six fixed GET routes under /daily_limit_plus/ are registered at build."""
         from fake_astrbot import Context
         from helpers import isolated_data_root
 
@@ -110,10 +110,10 @@ class TestRealRegistration(unittest.TestCase):
             "export",
             "settings",
         ):
-            self.assertIn(f"/daily_limit/{endpoint}", routes)
+            self.assertIn(f"/daily_limit_plus/{endpoint}", routes)
         methods = {entry[0]: entry[2] for entry in context.registered_web_apis}
         get_routes = {
-            endpoint: methods.get(f"/daily_limit/{endpoint}")
+            endpoint: methods.get(f"/daily_limit_plus/{endpoint}")
             for endpoint in (
                 "overview",
                 "users",
@@ -124,7 +124,7 @@ class TestRealRegistration(unittest.TestCase):
             )
         }
         self.assertTrue(all(m == ["GET"] for m in get_routes.values()))
-        self.assertEqual(methods.get("/daily_limit/config"), ["POST"])
+        self.assertEqual(methods.get("/daily_limit_plus/config"), ["POST"])
 
 
 if __name__ == "__main__":

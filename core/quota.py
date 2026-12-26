@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass
+from typing import Callable
 
 from .cycles import CycleClock
 from .rules import RulesSnapshot, TimeWindow
@@ -121,18 +122,37 @@ def resolve_bucket(
     )
 
 
-def _group_budget(rules: RulesSnapshot, group_id: str) -> tuple[int, str]:
+def _group_budget(
+    rules: RulesSnapshot,
+    group_id: str,
+    default_limit: int | None = None,
+) -> tuple[int, str]:
     """Group budget without a window: group limit, else the default."""
     if group_id in rules.group_limits:
         return rules.group_limits[group_id], "group"
-    return rules.default_daily_limit, "default"
+    fallback = rules.default_daily_limit if default_limit is None else default_limit
+    return fallback, "default"
 
 
 class QuotaService:
     """Admission and read-only status on top of one :class:`Store`."""
 
-    def __init__(self, store: Store) -> None:
+    def __init__(
+        self,
+        store: Store,
+        default_limit_resolver: Callable[[str], int] | None = None,
+    ) -> None:
         self._store = store
+        self._default_limit_resolver = default_limit_resolver
+
+    def _default_limit(self, user_id: str) -> int | None:
+        """Per-user default (Plus VIP tier); None keeps the rules default."""
+        if self._default_limit_resolver is None:
+            return None
+        try:
+            return max(0, int(self._default_limit_resolver(user_id)))
+        except Exception:  # noqa: BLE001 - VIP read failure keeps base default
+            return None
 
     async def admit_request(
         self,
@@ -152,7 +172,9 @@ class QuotaService:
         cycle = clock.cycle_date(now)
         hour_key = now.strftime("%Y-%m-%d-%H")
 
-        limit, source, window = rules.daily_limit_for(user_id, group_id, now_text)
+        limit, source, window = rules.daily_limit_for(
+            user_id, group_id, now_text, default_limit=self._default_limit(user_id)
+        )
         bucket = resolve_bucket(rules, cycle, user_id, group_id, window)
         in_shared = bool(group_id) and rules.group_mode(group_id) == "shared"
 
@@ -226,7 +248,9 @@ class QuotaService:
                 group_limit, group_source = (
                     (window.limit, "time_period")
                     if window is not None
-                    else _group_budget(rules, str(group_id))
+                    else _group_budget(
+                        rules, str(group_id), default_limit=self._default_limit(user_id)
+                    )
                 )
                 group_bucket = resolve_bucket(
                     rules,
@@ -256,7 +280,9 @@ class QuotaService:
                 shared_budget=shared_budget,
             )
 
-        limit, source, daily_window = rules.daily_limit_for(user_id, group_id, now_text)
+        limit, source, daily_window = rules.daily_limit_for(
+            user_id, group_id, now_text, default_limit=self._default_limit(user_id)
+        )
         # The displayed bucket follows the active window first: inside a
         # window the window bucket is authoritative, otherwise the daily
         # bucket of the resolved scope.

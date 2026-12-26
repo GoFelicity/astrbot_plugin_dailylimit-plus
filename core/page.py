@@ -4,7 +4,7 @@ The host keeps ``register_web_api`` entries after unload and replaces same
 route+method bindings silently, so the plugin registers **fixed routes once**
 with handlers that never capture an instance. Every request resolves the
 current active instance through the public
-``Context.get_registered_star("daily_limit")``; unavailable instances get an
+``Context.get_registered_star("daily_limit_plus")``; unavailable instances get an
 explicit 503, never stale data (refactor plan 5).
 
 Auth is the host's job (Dashboard session or plugin-scope token); handlers
@@ -20,7 +20,7 @@ import datetime
 
 from astrbot.api.web import error_response, json_response, request  # type: ignore
 
-PLUGIN_NAME = "daily_limit"
+PLUGIN_NAME = "daily_limit_plus"
 
 # endpoint -> HTTP methods; absent entries default to GET-only.
 PAGE_METHODS: dict[str, list[str]] = {

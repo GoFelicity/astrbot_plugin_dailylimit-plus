@@ -1,4 +1,4 @@
-# AstrBot 日调用限制插件（3.0）
+# AstrBot 日调用限制插件 Plus（3.0 订阅版）
 
 管理用户与群组的大模型调用额度：共享/独立计数、时间段限制、防刷与用量统计。
 3.0 起为 **AstrBot 原生插件形态**：本地 SQLite 存储、宿主原生插件页管理界面，
@@ -10,11 +10,25 @@
 
 ---
 
+## Plus 版特性（相对上游 3.0）
+
+- **订阅制额度（VIP）**：普通 / 月度 / 季度三档，每日额度分别取 `limits.default_daily_limit`、`vip.monthly_daily_limit`（默认 150）、`vip.quarterly_daily_limit`（默认 200）；到期自动降级。
+- **爱发电对接**：`afdian` 配置生成带 QQ 号的专属赞助链接（`/sponsor`）；`/my` 或超额时主动调用爱发电 API 核验已付订单并自动升级（订单幂等，同一订单只发一次）。旧的独立 Webhook 端口不随 3.0 提供。
+- **群白名单无限**：`vip.unlimited_group_ids` 内的群不限制、不计数、不预检（`/my` 显示「群白名单 · 无限」）。
+- **用户条款**：`user_terms` 配置 + `/terms help|status|reset|publish`；首次触发发条款，回复同意语后放行。
+- **Token 统计**：`on_llm_response` 记录单用户今日/本月 token（`token_stats.json`），`/my` 展示；`limits.show_token_usage` 可关闭。
+- **`/my`、`/sponsor`**：查看订阅状态/今日额度/token 用量，获取赞助链接。
+- 数据文件：`user_data.json`（VIP/订单，沿用 v2 Plus 文件）、`user_terms.json`、`token_stats.json` 都在 `data/plugin_data/daily_limit_plus/`；额度计数在 `dailylimit.sqlite3`。
+- 管理界面：上游原生插件页保留；`vip` / `afdian` / `user_terms` / `sponsor_text` 等 Plus 配置通过宿主插件配置页编辑。
+- **从 Plus v2 升级**：VIP/条款/token 的 JSON 数据保留；SQLite 计数是新库，首次需管理员执行 `/limit migration fresh`（或按上游说明导入快照）后才能放行记账。
+
+---
+
 ## 3.0 的变化（从 2.8.x 升级必读）
 
 | 2.8.x | 3.0 |
 | --- | --- |
-| 外接 Redis 存额度 | 插件数据目录下的 SQLite（`data/plugin_data/daily_limit/`） |
+| 外接 Redis 存额度 | 插件数据目录下的 SQLite（`data/plugin_data/daily_limit_plus/`） |
 | 独立 Flask 服务（默认 `127.0.0.1:10245` + 密码） | 宿主 WebUI 的原生插件页，认证由宿主 Dashboard 会话负责 |
 | 插件自行轮询 GitHub 检查更新 | 使用框架的插件市场/插件管理页更新 |
 | `security.admin_users`（写死 QQ 实例） | `security.admin_notify`（显式 UMO 会话列表） |
@@ -109,7 +123,7 @@
 2. 配置默认限额、豁免/优先名单（WebUI 插件配置页，或聊天指令定点修改）。
 3. 全新部署执行 `/limit migration fresh`；从 2.8.x 升级则按上文迁移流程导入。
 4. 管理界面：WebUI → 插件 → 每日调用限制 → 打开页面
-   （路由 `/plugin-view/daily_limit/dashboard`）。
+   （路由 `/plugin-view/daily_limit_plus/dashboard`）。
 
 ### 基础配置（`limits`）
 
@@ -170,7 +184,7 @@
 
 ## 存储
 
-数据位于框架解析的 `data/plugin_data/daily_limit/dailylimit.sqlite3`：
+数据位于框架解析的 `data/plugin_data/daily_limit_plus/dailylimit.sqlite3`：
 当期额度桶、日/小时用量汇总、去重活跃身份、生效封禁与迁移账本。
 数据库损坏或版本过新时会**保留原文件并明确报错**，绝不自动改名重建。
 过期额度桶、封禁与超保留期历史由后台任务分批清理，不在消息路径上扫描全库。

@@ -411,8 +411,8 @@ class TestPageConfigEndpoint(ActionsCase):
         }
         main.DailyLimitPlugin(context, config)
         methods = {entry[0]: entry[2] for entry in context.registered_web_apis}
-        self.assertEqual(methods.get("/daily_limit/config"), ["POST"])
-        self.assertEqual(methods.get("/daily_limit/overview"), ["GET"])
+        self.assertEqual(methods.get("/daily_limit_plus/config"), ["POST"])
+        self.assertEqual(methods.get("/daily_limit_plus/overview"), ["GET"])
 
 
 if __name__ == "__main__":

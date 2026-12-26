@@ -140,6 +140,15 @@ def on_llm_request(**kwargs):
     return decorator
 
 
+def on_llm_response(**kwargs):
+    def decorator(func):
+        _annotate(func, {"kind": "hook", "value": "on_llm_response"})
+        REGISTRY.append(Registration("hook", "on_llm_response", func))
+        return func
+
+    return decorator
+
+
 def on_astrbot_loaded(**kwargs):
     def decorator(func):
         _annotate(func, {"kind": "hook", "value": "on_astrbot_loaded"})
@@ -346,6 +355,7 @@ def install() -> None:
     event_filter_mod.command = command
     event_filter_mod.command_group = command_group
     event_filter_mod.on_llm_request = on_llm_request
+    event_filter_mod.on_llm_response = on_llm_response
     event_filter_mod.on_astrbot_loaded = on_astrbot_loaded
 
     platform = types.ModuleType("astrbot.api.platform")

@@ -52,7 +52,7 @@ def main() -> int:
 
     metadata = PluginManager._load_plugin_metadata(str(repo_root))
     assert metadata is not None, "metadata.yaml failed to load"
-    assert metadata.name == "daily_limit", metadata.name
+    assert metadata.name == "daily_limit_plus", metadata.name
 
     # The plugin page is served via the host's views/ auto-discovery on all
     # supported hosts; the metadata `views` declaration is an optional
@@ -96,7 +96,7 @@ def main() -> int:
     import importlib
     import types
 
-    plugin_pkg = "data.plugins.astrbot_plugin_dailylimit"
+    plugin_pkg = "data.plugins.daily_limit_plus"
     for parent in ("data", "data.plugins"):
         if parent not in sys.modules:
             stub = types.ModuleType(parent)
