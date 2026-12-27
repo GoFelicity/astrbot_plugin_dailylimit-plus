@@ -13,13 +13,13 @@
 ## Plus 版特性（相对上游 3.0）
 
 - **订阅制额度（VIP）**：普通 / 月度 / 季度三档，每日额度分别取 `limits.default_daily_limit`、`vip.monthly_daily_limit`（默认 150）、`vip.quarterly_daily_limit`（默认 200）；到期自动降级。
-- **爱发电对接**：`afdian` 配置生成带 QQ 号的专属赞助链接（`/sponsor`）；`/my` 或超额时主动调用爱发电 API 核验已付订单并自动升级（订单幂等，同一订单只发一次）。**Webhook 保留**：沿用 `web_server.host/port`（默认 `0.0.0.0:10245`）与 `afdian.webhook_path`（默认 `/afdian_webhook`），响应格式与 v2 相同（`ec/em/data`）；仅保留 webhook 入口，旧 Web 管理面板不再提供。
+- **爱发电对接**：`afdian` 配置生成带 QQ 号的专属赞助链接（`/sponsor`）；`/my` 或超额时主动调用爱发电 API 核验已付订单并自动升级（订单幂等，同一订单只发一次）。**Webhook 保留**：沿用 `web_server.host/port`（默认 `0.0.0.0:10245`）与 `afdian.webhook_path`（默认 `/afdian_webhook`），响应格式与 v2 相同（`ec/em/data`）；旧 Web 管理面板不再提供，改由同端口的 `/admin` SQLite 管理台（需 `web_server.admin_token`）手动编辑 VIP/额度/条款/token。
 - **群白名单无限**：`vip.unlimited_group_ids` 内的群不限制、不计数、不预检（`/my` 显示「群白名单 · 无限」）。
-- **用户条款**：`user_terms` 配置 + `/terms help|status|reset|publish`；首次触发发条款，回复同意语后放行。
+- **用户条款**：`user_terms` 配置 + `/terms help|status|reset|publish`；首次触发发条款，回复同意语后放行。群聊/私聊按 AstrBot 的 `get_message_type()`（`GROUP_MESSAGE` / `FRIEND_MESSAGE`）判定，`get_group_id()` 仅作兜底，私聊不会被误算成群组作用域。
 - **Token 统计**：`on_llm_response` 记录单用户今日/本月 token（SQLite `plus_token_daily` / `plus_token_monthly`），`/my` 展示；`limits.show_token_usage` 可关闭。
 - **`/my`、`/sponsor`**：查看订阅状态/今日额度/token 用量，获取赞助链接。
 - **数据存储**：全部落在**独立库** `data/plugin_data/daily_limit_plus/plus.sqlite3`（与上游额度库 `dailylimit.sqlite3` 分开，互不拖累）：`plus_user`（VIP/额度）、`plus_order`（订单幂等）、`plus_token_daily` / `plus_token_monthly`（token 统计）、`plus_terms`（条款签署）。旧版 `user_data.json` / `token_stats.json` / `user_terms.json` 在首次启动时一次性自动导入，原文件保留不删；plus.2 落在 `dailylimit.sqlite3` 里的 Plus 表也会自动搬过来。
-- 管理界面：上游原生插件页保留；`vip` / `afdian` / `user_terms` / `sponsor_text` 等 Plus 配置通过宿主插件配置页编辑。
+- 管理界面：上游原生插件页保留；`vip` / `afdian` / `user_terms` / `sponsor_text` 等 Plus 配置通过宿主插件配置页编辑。另有 **`/admin` SQLite 管理台**（`http://<host>:10245/admin`，先设 `web_server.admin_token`）：查看/编辑 `plus_user` 的 VIP 等级、到期日、额度、`limit_override`（自定义每日上限，优先于等级额度，留空=按等级）、剩余，按套餐赠送/续期会员，查看今日 token 排行，查看/重置条款记录；API 需带 `X-Admin-Token`（或 Bearer）。未设令牌时管理 API 返回 503。旧库升级时 `plus_user.limit_override` 列会自动补齐。
 - **从 Plus v2 升级**：VIP/条款/token 的旧 JSON 会自动导入 SQLite（每个来源只导一次）；额度计数库是新库，首次需管理员执行 `/limit migration fresh`（或按上游说明导入快照）后才能放行记账。
 
 ---

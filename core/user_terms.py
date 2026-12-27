@@ -7,6 +7,9 @@
 
 - 用户作用域(私聊)与群组作用域各有一套生效范围(全部 / 手动 SID 列表)
 - 判定顺序: 禁用列表 → 豁免列表 → 手动 SID 列表 → 生效范围
+- 群聊/私聊优先看 AstrBot 事件的 ``get_message_type()``（GROUP_MESSAGE /
+  FRIEND_MESSAGE 等），``get_group_id()`` 只在类型无法判断时兜底；
+  私聊事件即使误带了 group_id 也不会被当成群组。
 - 首次触发只发条款并记 prompted;第二次发送同意语才真正签署
 - 条款正文变更(发布新条款)后需要重新签署
 """
@@ -108,6 +111,47 @@ class UserTerms:
     def _sid_set(self, key: str) -> set[str]:
         return {sid for sid in self._sid_list(key)}
 
+    @staticmethod
+    def _normalize_group_id(raw: Any) -> str | None:
+        """把各种“空群号”（None/''/0/'None'）统一成 None。"""
+        if raw is None:
+            return None
+        text = str(raw).strip()
+        if not text or text.lower() in ("0", "none", "null"):
+            return None
+        return text
+
+    @staticmethod
+    def _message_type_kind(event) -> bool | None:
+        """True=群聊, False=私聊, None=无法判断（交给 group_id 兜底）。"""
+        try:
+            message_type = event.get_message_type()
+        except Exception:  # noqa: BLE001 - 自定义事件可能没有该方法
+            return None
+        if message_type is None:
+            return None
+        name = getattr(message_type, "name", "") or ""
+        text = f"{name} {message_type}".lower()
+        if "group" in text:
+            return True
+        if "private" in text or "friend" in text:
+            return False
+        return None
+
+    def _resolve_group_id(self, event) -> str | None:
+        """按 AstrBot 事件类型判定是否群聊；返回群号或 None（个人）。"""
+        try:
+            raw = event.get_group_id()
+        except Exception:  # noqa: BLE001
+            raw = None
+        group_id = self._normalize_group_id(raw)
+        kind = self._message_type_kind(event)
+        if kind is True:
+            return group_id
+        if kind is False:
+            return None
+        return group_id
+
     def _record(self, scope_id: str) -> dict[str, Any]:
         return self.store.terms_get(scope_id)
 
@@ -137,14 +181,7 @@ class UserTerms:
             return True, None
 
         user_id = str(event.get_sender_id() or "")
-        raw_group_id = event.get_group_id()
-        # 私聊事件在 AstrBot 里通常返回空字符串（不是 None），
-        # 直接 str() 会得到 group_id=""，被误判成群组作用域并显示“群组 ”。
-        group_id = (
-            str(raw_group_id).strip()
-            if raw_group_id not in (None, "", 0, "0")
-            else None
-        )
+        group_id = self._resolve_group_id(event)
         if not user_id:
             return True, None
 

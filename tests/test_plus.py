@@ -8,6 +8,7 @@ import datetime
 import json
 import shutil
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -546,6 +547,224 @@ class TestPlusSqliteStorage(PlusCase):
         self.assertTrue(first["term"]["signed"])
         self.assertEqual(second["vip"], "monthly")
         self.assertEqual(second["today"]["input"], 100)
+
+
+def _admin_http(port, method, path, payload=None, token=None):
+    """Call the plugin's HTTP server on 127.0.0.1 (no proxy)."""
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Admin-Token"] = token
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}", data=data, headers=headers, method=method
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=5) as resp:
+            body = resp.read().decode("utf-8")
+            try:
+                return resp.status, json.loads(body)
+            except ValueError:
+                return resp.status, body
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8")
+        try:
+            return exc.code, json.loads(body)
+        except ValueError:
+            return exc.code, body
+
+
+class TestAdminPage(PlusCase):
+    def test_admin_api_requires_token_and_edits_vip(self):
+        async def scenario():
+            plugin = build_plugin()
+            plugin.config["afdian"]["enabled"] = True
+            plugin.config["web_server"] = {
+                "host": "127.0.0.1",
+                "port": 0,
+                "admin_token": "tok-123",
+            }
+            await plugin.initialize()
+            await plugin.limit_migration_fresh(admin_event())
+            port = plugin._webhook_server.bound_port
+
+            html_status, html = await asyncio.to_thread(
+                _admin_http, port, "GET", "/admin"
+            )
+            no_auth, _ = await asyncio.to_thread(
+                _admin_http, port, "GET", "/admin/api/overview"
+            )
+            bad_auth, _ = await asyncio.to_thread(
+                _admin_http, port, "GET", "/admin/api/overview", None, "wrong"
+            )
+            grant_status, grant = await asyncio.to_thread(
+                _admin_http,
+                port,
+                "POST",
+                "/admin/api/user/grant",
+                {"user_id": "20", "level": "monthly", "days": 30},
+                "tok-123",
+            )
+            save_status, saved = await asyncio.to_thread(
+                _admin_http,
+                port,
+                "POST",
+                "/admin/api/user/save",
+                {
+                    "user_id": "20",
+                    "vip_level": "quarterly",
+                    "vip_expire": "2099-01-01",
+                    "daily_limit": 7,
+                    "limit_override": 8,
+                    "remaining": 3,
+                    "last_reset": "2026-12-28",
+                },
+                "tok-123",
+            )
+            users_status, users = await asyncio.to_thread(
+                _admin_http, port, "GET", "/admin/api/users?q=20", None, "tok-123"
+            )
+            overview_status, overview = await asyncio.to_thread(
+                _admin_http, port, "GET", "/admin/api/overview", None, "tok-123"
+            )
+            row = plugin.plus_store.get_user("20")
+            await plugin.terminate()
+            return {
+                "html_status": html_status,
+                "html": html,
+                "no_auth": no_auth,
+                "bad_auth": bad_auth,
+                "grant_status": grant_status,
+                "grant": grant,
+                "save_status": save_status,
+                "saved": saved,
+                "users_status": users_status,
+                "users": users,
+                "overview_status": overview_status,
+                "overview": overview,
+                "row": row,
+            }
+
+        r = asyncio.run(scenario())
+        self.assertEqual(r["html_status"], 200)
+        self.assertIn("SQLite 管理台", r["html"])
+        self.assertEqual(r["no_auth"], 401)
+        self.assertEqual(r["bad_auth"], 403)
+        self.assertEqual(r["grant_status"], 200)
+        self.assertEqual(r["grant"]["data"]["user"]["vip_level"], "monthly")
+        self.assertEqual(r["save_status"], 200)
+        self.assertEqual(r["saved"]["data"]["user"]["vip_level"], "quarterly")
+        self.assertEqual(r["row"]["vip_level"], "quarterly")
+        self.assertEqual(r["row"]["vip_expire"], "2099-01-01")
+        self.assertEqual(r["row"]["daily_limit"], 7)
+        self.assertEqual(r["row"]["limit_override"], 8)
+        self.assertEqual(r["row"]["remaining"], 3)
+        self.assertEqual(r["users_status"], 200)
+        self.assertEqual(r["users"]["data"]["users"][0]["user_id"], "20")
+        self.assertEqual(r["overview_status"], 200)
+        self.assertEqual(
+            r["overview"]["data"]["admin"]["by_vip"].get("quarterly"), 1
+        )
+
+    def test_admin_api_disabled_without_token_config(self):
+        async def scenario():
+            plugin = build_plugin()
+            plugin.config["afdian"]["enabled"] = True
+            plugin.config["web_server"] = {
+                "host": "127.0.0.1",
+                "port": 0,
+                "admin_token": "",
+            }
+            await plugin.initialize()
+            await plugin.limit_migration_fresh(admin_event())
+            port = plugin._webhook_server.bound_port
+            status, body = await asyncio.to_thread(
+                _admin_http, port, "GET", "/admin/api/overview", None, "anything"
+            )
+            await plugin.terminate()
+            return status, body
+
+        status, body = asyncio.run(scenario())
+        self.assertEqual(status, 503)
+        self.assertFalse(body["ok"])
+
+
+class TestLimitOverride(PlusCase):
+    def test_override_wins_over_level_and_old_db_column_added(self):
+        import sqlite3
+
+        async def scenario():
+            # 先造一个 plus.3 旧结构的 plus.sqlite3（plus_user 无 limit_override）
+            plugin = build_plugin(updates={"default_daily_limit": 2})
+            plugin.config["vip"]["monthly_daily_limit"] = 3
+            db_path = plugin._data_dir / "plus.sqlite3"
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(
+                "CREATE TABLE plus_user ("
+                "user_id TEXT PRIMARY KEY, daily_limit INTEGER NOT NULL DEFAULT 0, "
+                "remaining INTEGER NOT NULL DEFAULT 0, last_reset TEXT NOT NULL DEFAULT '', "
+                "vip_level TEXT NOT NULL DEFAULT 'normal', vip_expire TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO plus_user VALUES ('77', 2, 2, '2026-12-28', 'normal', NULL)"
+            )
+            conn.commit()
+            conn.close()
+
+            await plugin.initialize()
+            await plugin.limit_migration_fresh(admin_event())
+            old_row = plugin.plus_store.get_user("77")
+            plugin.plus_store.update_user(
+                "30", {"vip_level": "monthly", "limit_override": 1}
+            )
+            events = [FakeEvent(user="30"), FakeEvent(user="30")]
+            for event in events:
+                await plugin.on_llm_request(event, ProviderRequest("hi"))
+            after = plugin.plus_store.get_user("30")
+            await plugin.terminate()
+            return old_row, [e.stopped for e in events], after
+
+        old_row, stopped, after = asyncio.run(scenario())
+        self.assertIsNone(old_row["limit_override"])
+        self.assertEqual(stopped, [False, True])
+        self.assertEqual(after["daily_limit"], 1)
+        self.assertEqual(after["limit_override"], 1)
+
+
+class TestTermsScopeByEventType(PlusCase):
+    def test_group_and_private_scope_detection(self):
+        from fake_astrbot import MessageType
+
+        class PrivateWithStrayGroupId(FakeEvent):
+            def get_message_type(self):
+                return MessageType.PRIVATE_MESSAGE
+
+            def get_group_id(self):
+                return "999"
+
+        async def scenario():
+            plugin = build_plugin()
+            plugin.config["user_terms"]["enabled"] = True
+            await plugin.initialize()
+            await plugin.limit_migration_fresh(admin_event())
+
+            group_event = FakeEvent(user="20", group_id="123", text="hi")
+            await plugin.on_llm_request(group_event, ProviderRequest("hi"))
+            private_event = PrivateWithStrayGroupId(
+                user="20", group_id="999", text="hi"
+            )
+            await plugin.on_llm_request(private_event, ProviderRequest("hi"))
+            records = plugin.plus_store.terms_all()
+            await plugin.terminate()
+            return group_event, private_event, records
+
+        group_event, private_event, records = asyncio.run(scenario())
+        self.assertIn("group:123", records)
+        self.assertIn("user:20", records)
+        self.assertNotIn("group:999", records)
+        self.assertTrue(any("群组 123" in t for t in group_event.sent))
+        self.assertTrue(any("用户 20" in t for t in private_event.sent))
 
 
 if __name__ == "__main__":

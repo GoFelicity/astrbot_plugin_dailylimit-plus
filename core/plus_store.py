@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS plus_meta (
 CREATE TABLE IF NOT EXISTS plus_user (
     user_id     TEXT PRIMARY KEY,
     daily_limit INTEGER NOT NULL DEFAULT 0,
+    limit_override INTEGER,
     remaining   INTEGER NOT NULL DEFAULT 0,
     last_reset  TEXT NOT NULL DEFAULT '',
     vip_level   TEXT NOT NULL DEFAULT 'normal',
@@ -63,7 +64,14 @@ CREATE TABLE IF NOT EXISTS plus_terms (
 );
 """
 
-_USER_FIELDS = ("daily_limit", "remaining", "last_reset", "vip_level", "vip_expire")
+_USER_FIELDS = (
+    "daily_limit",
+    "limit_override",
+    "remaining",
+    "last_reset",
+    "vip_level",
+    "vip_expire",
+)
 _TOKEN_COLUMNS = "input, output, total, calls"
 _MAX_ORDERS_PER_USER = 500
 
@@ -87,6 +95,15 @@ def _as_int(value: Any, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _as_opt_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 class PlusStore:
@@ -123,6 +140,15 @@ class PlusStore:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.executescript(_PLUS_SCHEMA)
+            # plus.3 的 plus_user 没有 limit_override 列：就地补齐（旧行=NULL）
+            columns = {
+                str(row["name"])
+                for row in conn.execute("PRAGMA table_info(plus_user)").fetchall()
+            }
+            if "limit_override" not in columns:
+                conn.execute(
+                    "ALTER TABLE plus_user ADD COLUMN limit_override INTEGER"
+                )
             conn.commit()
             self._conn = conn
 
@@ -177,7 +203,8 @@ class PlusStore:
     def get_user(self, user_id: str | int) -> dict[str, Any] | None:
         with self._lock:
             row = self._db().execute(
-                "SELECT daily_limit, remaining, last_reset, vip_level, vip_expire "
+                "SELECT daily_limit, limit_override, remaining, last_reset, "
+                "vip_level, vip_expire "
                 "FROM plus_user WHERE user_id = ?",
                 (str(user_id),),
             ).fetchone()
@@ -185,6 +212,11 @@ class PlusStore:
             return None
         return {
             "daily_limit": int(row["daily_limit"]),
+            "limit_override": (
+                int(row["limit_override"])
+                if row["limit_override"] is not None
+                else None
+            ),
             "remaining": int(row["remaining"]),
             "last_reset": str(row["last_reset"]),
             "vip_level": str(row["vip_level"]),
@@ -194,10 +226,12 @@ class PlusStore:
     def _write_user(self, db: sqlite3.Connection, user_id: str, data: dict[str, Any]) -> None:
         db.execute(
             "INSERT INTO plus_user"
-            " (user_id, daily_limit, remaining, last_reset, vip_level, vip_expire) "
-            "VALUES (?, ?, ?, ?, ?, ?) "
+            " (user_id, daily_limit, limit_override, remaining, last_reset, "
+            " vip_level, vip_expire) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET "
             " daily_limit = excluded.daily_limit,"
+            " limit_override = excluded.limit_override,"
             " remaining = excluded.remaining,"
             " last_reset = excluded.last_reset,"
             " vip_level = excluded.vip_level,"
@@ -205,6 +239,7 @@ class PlusStore:
             (
                 str(user_id),
                 _as_int(data.get("daily_limit"), 0),
+                _as_opt_int(data.get("limit_override")),
                 _as_int(data.get("remaining"), 0),
                 str(data.get("last_reset") or ""),
                 str(data.get("vip_level") or "normal"),
@@ -227,6 +262,7 @@ class PlusStore:
             if user is None:
                 user = {
                     "daily_limit": 0,
+                    "limit_override": None,
                     "remaining": 0,
                     "last_reset": "",
                     "vip_level": "normal",
@@ -241,12 +277,17 @@ class PlusStore:
     def all_users(self) -> dict[str, dict[str, Any]]:
         with self._lock:
             rows = self._db().execute(
-                "SELECT user_id, daily_limit, remaining, last_reset, "
+                "SELECT user_id, daily_limit, limit_override, remaining, last_reset, "
                 "vip_level, vip_expire FROM plus_user"
             ).fetchall()
         return {
             str(row["user_id"]): {
                 "daily_limit": int(row["daily_limit"]),
+                "limit_override": (
+                    int(row["limit_override"])
+                    if row["limit_override"] is not None
+                    else None
+                ),
                 "remaining": int(row["remaining"]),
                 "last_reset": str(row["last_reset"]),
                 "vip_level": str(row["vip_level"]),
@@ -254,6 +295,102 @@ class PlusStore:
             }
             for row in rows
         }
+
+    # ------------------------------------------------------------------
+    # 管理台（admin_page.py）用的查询/编辑
+    # ------------------------------------------------------------------
+
+    def admin_stats(self) -> dict[str, Any]:
+        """计数摘要（用户数、按等级分布、条款记录数）。"""
+        with self._lock:
+            db = self._db()
+            total = int(
+                db.execute("SELECT COUNT(*) AS n FROM plus_user").fetchone()["n"]
+            )
+            rows = db.execute(
+                "SELECT vip_level, COUNT(*) AS n FROM plus_user GROUP BY vip_level"
+            ).fetchall()
+            terms = int(
+                db.execute("SELECT COUNT(*) AS n FROM plus_terms").fetchone()["n"]
+            )
+        return {
+            "users": total,
+            "by_vip": {str(row["vip_level"]): int(row["n"]) for row in rows},
+            "terms": terms,
+        }
+
+    def search_users(self, query: str = "", limit: int = 200) -> list[dict[str, Any]]:
+        """按 user_id 子串搜索 Plus 用户（管理员编辑台用）。"""
+        q = (query or "").strip()
+        limit = max(1, min(int(limit), 1000))
+        cols = (
+            "user_id, daily_limit, limit_override, remaining, last_reset, "
+            "vip_level, vip_expire"
+        )
+        with self._lock:
+            db = self._db()
+            if q:
+                rows = db.execute(
+                    f"SELECT {cols} FROM plus_user WHERE user_id LIKE ? "
+                    "ORDER BY user_id LIMIT ?",
+                    (f"%{q}%", limit),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    f"SELECT {cols} FROM plus_user "
+                    "ORDER BY user_id LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [
+            {
+                "user_id": str(row["user_id"]),
+                "daily_limit": int(row["daily_limit"]),
+                "limit_override": (
+                    int(row["limit_override"])
+                    if row["limit_override"] is not None
+                    else None
+                ),
+                "remaining": int(row["remaining"]),
+                "last_reset": str(row["last_reset"]),
+                "vip_level": str(row["vip_level"]),
+                "vip_expire": row["vip_expire"],
+            }
+            for row in rows
+        ]
+
+    def delete_user(self, user_id: str | int) -> bool:
+        """删除 Plus 用户及其 token 统计（订单历史保留，防重放）。"""
+        uid = str(user_id)
+        with self._lock:
+            db = self._db()
+            cur = db.execute("DELETE FROM plus_user WHERE user_id = ?", (uid,))
+            db.execute("DELETE FROM plus_token_daily WHERE user_id = ?", (uid,))
+            db.execute("DELETE FROM plus_token_monthly WHERE user_id = ?", (uid,))
+            db.commit()
+            return (cur.rowcount or 0) > 0
+
+    def token_top(
+        self, scope: str, key: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """某天/某月的 token 排行（总量降序）。"""
+        table, key_col = self._token_table(scope)
+        limit = max(1, min(int(limit), 500))
+        with self._lock:
+            rows = self._db().execute(
+                f"SELECT user_id, input, output, total, calls FROM {table} "
+                f"WHERE {key_col} = ? ORDER BY total DESC, user_id LIMIT ?",
+                (key, limit),
+            ).fetchall()
+        return [
+            {
+                "user_id": str(row["user_id"]),
+                "input": int(row["input"]),
+                "output": int(row["output"]),
+                "total": int(row["total"]),
+                "calls": int(row["calls"]),
+            }
+            for row in rows
+        ]
 
     def add_processed_order(self, user_id: str | int, order_id: str) -> bool:
         """记录已处理订单（幂等）；返回 True 表示新加入。"""

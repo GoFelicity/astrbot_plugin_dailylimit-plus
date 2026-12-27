@@ -566,20 +566,26 @@
     }
   },
   "web_server": {
-    "description": "爱发电 Webhook 服务（仅保留 Webhook 入口，沿用 v2 端口）",
+    "description": "爱发电 Webhook + /admin SQLite 管理台（沿用 v2 端口）",
     "type": "object",
     "items": {
       "host": {
         "description": "监听地址",
         "type": "string",
         "default": "0.0.0.0",
-        "hint": "v3 只提供 /afdian_webhook 入口，不再有 Web 管理面板；默认 0.0.0.0 与 v2 一致"
+        "hint": "默认 0.0.0.0 与 v2 一致；/afdian_webhook 与管理台 /admin 共用此端口"
       },
       "port": {
         "description": "监听端口",
         "type": "int",
         "default": 10245,
         "hint": "与 v2 一致，默认 10245"
+      },
+      "admin_token": {
+        "description": "管理台令牌（/admin SQLite 编辑页）",
+        "type": "string",
+        "default": "",
+        "hint": "访问 /admin 管理 VIP 用户/条款/token 时需在页面输入此令牌；留空则管理 API 关闭（503）"
       }
     }
   }

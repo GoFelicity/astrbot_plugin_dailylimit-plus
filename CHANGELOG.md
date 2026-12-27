@@ -1,3 +1,12 @@
+### v3.0.0-plus.4（2026.12.28）
+
+#### 管理台 + 条款作用域修正
+
+- **`/admin` SQLite 管理台**（Webhook 端口 10245 同端口）：`GET /admin` 单页 HTML；`/admin/api/*` 需 `X-Admin-Token`（配置 `web_server.admin_token`，留空则 503）。可搜索/编辑 `plus_user`（VIP 等级、到期日、daily_limit、remaining、last_reset）、按套餐赠送/续期会员（走 `VipManager` 同款升级逻辑并叠加到期日）、查看今日 token 排行、查看/重置 `plus_terms` 记录、删除 Plus 用户。仅标准库实现，无外部资源。
+- **条款群聊/个人判定**：`UserTerms` 优先用 AstrBot 事件的 `get_message_type()`（`GROUP_MESSAGE` / `FRIEND_MESSAGE`）判断群聊/私聊，`get_group_id()` 只在类型无法判断时兜底，空群号也统一归一化；私聊即使误带 group_id 也不会被记成 group scope。
+- **自定义每日上限 `limit_override`**：`plus_user` 新增可空列（旧库启动自动 `ALTER TABLE` 补齐）。设了覆盖额度的用户，`VipManager` 的每日额度用它优先于等级额度（`/limit set` 配置的用户限制仍按原优先级在前）；留空恢复按等级。管理台可直接填，适合临时赠送额度。
+- **测试**：新增管理台 API（鉴权 401/403、赠会员、保存用户、列表/概览、无令牌 503）、上限覆盖与旧库补列、条款作用域判定用例，共 132 项全过。
+
 ### v3.0.0-plus.3（2026.12.28）
 
 #### Plus 数据改存独立库

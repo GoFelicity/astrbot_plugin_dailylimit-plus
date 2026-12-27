@@ -1,9 +1,10 @@
-"""Plus: 爱发电 Webhook 的极简 HTTP 入口（仅标准库）。
+"""Plus: 爱发电 Webhook + 管理台（仅标准库）。
 
 v3 起不再提供旧的 Flask 管理面板，但保留与 v2 完全一致的 Webhook 契约：
 - ``POST {webhook_path}`` -> ``{"ec": 200, "em": "ok", "data": {...}}``
   或业务失败 ``{"ec": 400, "em": "...", "data": {...}}``（HTTP 200）
 - ``GET {webhook_path}/test`` -> ``{"ok": true, "msg": ...}``
+- ``GET /admin`` 及 ``/admin/api/*``：SQLite 管理台（需要 ``web_server.admin_token``）
 - 地址沿用 ``web_server.host`` / ``web_server.port``（默认 0.0.0.0:10245）
   与 ``afdian.webhook_path``（默认 /afdian_webhook）
 """
@@ -13,9 +14,11 @@ from __future__ import annotations
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from astrbot.api import logger
+
+from .admin_page import MAX_ADMIN_BODY, handle_admin_request
 
 
 class _ThreadingServer(ThreadingHTTPServer):
@@ -58,15 +61,63 @@ class AfdianWebhookServer:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _raw(self, status: int, content_type: str, body: bytes) -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _is_admin_route(self, route: str) -> bool:
+                return (
+                    route in ("/admin", "/admin/")
+                    or route.startswith("/admin/api/")
+                )
+
             def do_GET(self):  # noqa: N802
-                path = urlsplit(self.path).path
+                parsed = urlsplit(self.path)
+                path = parsed.path
                 if path == webhook_path + "/test":
                     self._json({"ok": True, "msg": "afdian webhook endpoint ready"})
+                elif self._is_admin_route(path):
+                    status, ctype, body = handle_admin_request(
+                        plugin,
+                        "GET",
+                        path,
+                        parse_qs(parsed.query),
+                        b"",
+                        self.headers,
+                    )
+                    self._raw(status, ctype, body)
                 else:
                     self._json({"ok": False, "msg": "not found"})
 
             def do_POST(self):  # noqa: N802
-                path = urlsplit(self.path).path
+                parsed = urlsplit(self.path)
+                path = parsed.path
+                if self._is_admin_route(path):
+                    try:
+                        length = int(self.headers.get("Content-Length") or 0)
+                    except (TypeError, ValueError):
+                        length = 0
+                    if length > MAX_ADMIN_BODY:
+                        self._raw(
+                            413,
+                            "application/json; charset=utf-8",
+                            b'{"ok":false,"error":"request body too large"}',
+                        )
+                        return
+                    raw = self.rfile.read(length) if length > 0 else b""
+                    status, ctype, body = handle_admin_request(
+                        plugin,
+                        "POST",
+                        path,
+                        parse_qs(parsed.query),
+                        raw,
+                        self.headers,
+                    )
+                    self._raw(status, ctype, body)
+                    return
                 if path != webhook_path:
                     self._json({"ec": 404, "em": "not found", "data": {}})
                     return

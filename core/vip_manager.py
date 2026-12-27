@@ -75,6 +75,7 @@ class VipManager:
         )
         return {
             "daily_limit": default_limit,
+            "limit_override": None,
             "remaining": default_limit,
             "last_reset": datetime.date.today().strftime("%Y-%m-%d"),
             "vip_level": self.LEVEL_NORMAL,
@@ -90,6 +91,15 @@ class VipManager:
         return user
 
     # ---------- 核心接口 ----------
+
+    def _effective_limit(self, user: dict[str, Any], level: str | None = None) -> int:
+        """每日额度：管理员设置的自定义上限（limit_override）优先于等级额度。"""
+        override = user.get("limit_override")
+        if override is not None:
+            return self._safe_int(override, 0)
+        return self.get_daily_limit_by_level(
+            level or user.get("vip_level", self.LEVEL_NORMAL)
+        )
 
     def check_and_reset(self, user_id: str | int) -> dict[str, Any]:
         """
@@ -138,16 +148,14 @@ class VipManager:
 
         # 跨天重置
         if user.get("last_reset") != today:
-            level = user.get("vip_level", self.LEVEL_NORMAL)
-            new_limit = self.get_daily_limit_by_level(level)
+            new_limit = self._effective_limit(user)
             user["daily_limit"] = new_limit
             user["remaining"] = new_limit
             user["last_reset"] = today
             changed = True
         else:
             # 当日: 同步额度(若等级变了或配置改了)
-            level = user.get("vip_level", self.LEVEL_NORMAL)
-            expected = self.get_daily_limit_by_level(level)
+            expected = self._effective_limit(user)
             if user.get("daily_limit") != expected:
                 # 重新基准化,保留已用次数
                 # 修复:用 OLD limit - OLD remaining 算 used(不是 new - old)
@@ -205,7 +213,7 @@ class VipManager:
             base = today
         new_expire = (base + datetime.timedelta(days=days)).strftime("%Y-%m-%d")
 
-        new_limit = self.get_daily_limit_by_level(level)
+        new_limit = self._effective_limit(user, level)
         used = self._calc_used(user)
         return self.store.update_user(
             user_id,
@@ -231,7 +239,7 @@ class VipManager:
         降级为普通用户
         """
         user = self._get_user(user_id)
-        new_limit = self.get_daily_limit_by_level(self.LEVEL_NORMAL)
+        new_limit = self._effective_limit(user, self.LEVEL_NORMAL)
         used = self._calc_used(user)
         return self.store.update_user(
             user_id,
@@ -255,6 +263,7 @@ class VipManager:
             "vip_level": user.get("vip_level", self.LEVEL_NORMAL),
             "vip_expire": user.get("vip_expire"),
             "daily_limit": int(user.get("daily_limit", 0)),
+            "limit_override": user.get("limit_override"),
             "remaining": int(user.get("remaining", 0)),
             "last_reset": user.get("last_reset"),
         }
