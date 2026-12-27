@@ -43,8 +43,8 @@ from .core import render
 from .core.actions import ActionError, ConfigActions
 from .core.afdian_webhook import AfdianWebhookHandler
 from .core.cycles import parse_reset_time
-from .core.json_store import JsonStore
 from .core.logger import Logger
+from .core.plus_store import PlusStore
 from .core.notify import (
     NotificationThrottle,
     build_block_notice,
@@ -105,11 +105,12 @@ class DailyLimitPlugin(Star):
         )
         self._data_dir = self._resolve_data_dir()
         self.store = Store(self._data_dir / "dailylimit.sqlite3")
-        self.json_store = JsonStore(self, file_path=str(self._data_dir / "user_data.json"))
-        self.vip_manager = VipManager(self, self.json_store)
+        # Plus 业务数据（VIP/订单、token、条款）同库 SQLite，同步连接
+        self.plus_store = PlusStore(self, self._data_dir / "dailylimit.sqlite3")
+        self.vip_manager = VipManager(self, self.plus_store)
         self.afdian_handler = AfdianWebhookHandler(self, self.vip_manager)
-        self.token_tracker = TokenTracker(self, data_dir=str(self._data_dir))
-        self.user_terms = UserTerms(self)
+        self.token_tracker = TokenTracker(self, self.plus_store)
+        self.user_terms = UserTerms(self, self.plus_store)
         self.quota = QuotaService(
             self.store, default_limit_resolver=self.vip_manager.get_user_limit
         )
@@ -142,7 +143,7 @@ class DailyLimitPlugin(Star):
         return data_dir
 
     def get_data_path(self) -> str:
-        """Data dir used by the Plus JSON stores (vip/terms/token)."""
+        """Data dir of the plugin (SQLite store lives here)."""
         return str(self._data_dir)
 
     async def initialize(self) -> None:
@@ -151,10 +152,18 @@ class DailyLimitPlugin(Star):
         self._publish_rules()
         try:
             await self.store.open()
+            # 打开 Plus 表 + 把旧 JSON（user_data/token_stats/user_terms）一次性导入
+            self.plus_store.open()
+            imported = self.plus_store.import_legacy_json(
+                extra_terms_files=[Path(__file__).resolve().parent / "data" / "user_terms.json"]
+            )
+            if any(imported.values()):
+                logger.info(f"[daily_limit] 旧 JSON 已迁入 SQLite: {imported}")
             self.migration_state = await migration_mod.migration_state(self.store)
             await self.store.cleanup_expired_blocks(time.time())
         except Exception as exc:  # noqa: BLE001 - init must not raise half-open
             logger.error(f"[daily_limit] 初始化失败: {exc}")
+            self.plus_store.close()
             await self.store.close()
             self.ready = False
             return
@@ -190,6 +199,7 @@ class DailyLimitPlugin(Star):
             )
         except asyncio.TimeoutError:
             logger.warning("[daily_limit] Page 请求未在期限内结束，强制关闭存储")
+        self.plus_store.close()
         await self.store.close()
         logger.info("[daily_limit] 插件已终止")
 

@@ -320,5 +320,157 @@ class TestAfdianWebhookServer(PlusCase):
         self.assertEqual(level, "monthly")
 
 
+class TestPlusSqliteStorage(PlusCase):
+    def test_vip_token_terms_persist_in_sqlite_not_json(self):
+        import sqlite3
+
+        async def scenario():
+            plugin = build_plugin(updates={"default_daily_limit": 2})
+            plugin.config["vip"]["monthly_daily_limit"] = 3
+            plugin.config["user_terms"]["enabled"] = True
+            await plugin.initialize()
+            await plugin.limit_migration_fresh(admin_event())
+            plugin.vip_manager.upgrade_to_monthly("20")
+            await plugin.on_llm_response(
+                FakeEvent(user="20"),
+                FakeResponse(FakeUsage(input_other=10, output=5)),
+            )
+            phrase = plugin.user_terms.accept_phrase()
+            first = FakeEvent(user="20", text="hi")
+            await plugin.on_llm_request(first, ProviderRequest("hi"))
+            second = FakeEvent(user="20", text=phrase)
+            await plugin.on_llm_request(second, ProviderRequest(phrase))
+            data_dir = plugin._data_dir
+            await plugin.terminate()
+            return data_dir
+
+        data_dir = asyncio.run(scenario())
+        db = sqlite3.connect(str(data_dir / "dailylimit.sqlite3"))
+        try:
+            vip = db.execute(
+                "SELECT vip_level FROM plus_user WHERE user_id = '20'"
+            ).fetchone()
+            tok = db.execute(
+                "SELECT input, output, total, calls FROM plus_token_daily WHERE user_id = '20'"
+            ).fetchone()
+            terms = db.execute(
+                "SELECT status FROM plus_terms WHERE scope_id = 'user:20'"
+            ).fetchone()
+        finally:
+            db.close()
+        self.assertEqual(vip[0], "monthly")
+        self.assertEqual(tuple(tok), (10, 5, 15, 1))
+        self.assertEqual(terms[0], "accepted")
+        self.assertFalse((data_dir / "user_data.json").exists())
+        self.assertFalse((data_dir / "token_stats.json").exists())
+        self.assertFalse((data_dir / "user_terms.json").exists())
+
+    def test_legacy_json_imported_into_sqlite_once(self):
+        async def scenario():
+            plugin = build_plugin(updates={"default_daily_limit": 2})
+            plugin.config["vip"]["monthly_daily_limit"] = 3
+            data_dir = plugin._data_dir
+            today = datetime.date.today().strftime("%Y-%m-%d")
+            month = datetime.date.today().strftime("%Y-%m")
+            (data_dir / "user_data.json").write_text(
+                json.dumps(
+                    {
+                        "20": {
+                            "daily_limit": 3,
+                            "remaining": 3,
+                            "last_reset": today,
+                            "vip_level": "monthly",
+                            "vip_expire": "2099-01-01",
+                            "processed_orders": ["order-old"],
+                        },
+                        "__counters__": {"legacy": {}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (data_dir / "token_stats.json").write_text(
+                json.dumps(
+                    {
+                        "users": {
+                            "20": {
+                                "daily": {
+                                    today: {"input": 100, "output": 20, "total": 120, "calls": 2}
+                                },
+                                "monthly": {
+                                    month: {"input": 100, "output": 20, "total": 120, "calls": 2}
+                                },
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (data_dir / "user_terms.json").write_text(
+                json.dumps(
+                    {
+                        "revision": plugin.user_terms.revision(),
+                        "records": {
+                            "user:20": {
+                                "status": "accepted",
+                                "prompted": True,
+                                "revision": plugin.user_terms.revision(),
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            await plugin.initialize()
+            await plugin.limit_migration_fresh(admin_event())
+            first = {
+                "vip": plugin.vip_manager.describe_user("20")["vip_level"],
+                "order": plugin.vip_manager.store.is_order_processed("20", "order-old"),
+                "today": plugin.token_tracker.get_today("20"),
+                "term": plugin.user_terms.describe("user:20"),
+            }
+            await plugin.terminate()
+
+            # 第二次启动：旧 JSON 被改过也不应再次导入（meta 标记）
+            (data_dir / "user_data.json").write_text(
+                json.dumps(
+                    {
+                        "20": {
+                            "daily_limit": 2,
+                            "remaining": 2,
+                            "last_reset": today,
+                            "vip_level": "normal",
+                            "vip_expire": None,
+                            "processed_orders": [],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (data_dir / "token_stats.json").write_text(
+                json.dumps(
+                    {"users": {"20": {"daily": {today: {"input": 999, "output": 0, "total": 999, "calls": 9}}}}}
+                ),
+                encoding="utf-8",
+            )
+            plugin2 = build_plugin(updates={"default_daily_limit": 2})
+            plugin2.config["vip"]["monthly_daily_limit"] = 3
+            await plugin2.initialize()
+            second = {
+                "vip": plugin2.vip_manager.describe_user("20")["vip_level"],
+                "today": plugin2.token_tracker.get_today("20"),
+            }
+            await plugin2.terminate()
+            return first, second
+
+        first, second = asyncio.run(scenario())
+        self.assertEqual(first["vip"], "monthly")
+        self.assertTrue(first["order"])
+        self.assertEqual(first["today"]["input"], 100)
+        self.assertEqual(first["today"]["calls"], 2)
+        self.assertTrue(first["term"]["signed"])
+        self.assertEqual(second["vip"], "monthly")
+        self.assertEqual(second["today"]["input"], 100)
+
+
 if __name__ == "__main__":
     unittest.main()

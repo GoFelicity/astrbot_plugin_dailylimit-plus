@@ -21,16 +21,16 @@ class VipManager:
     LEVEL_MONTHLY = "monthly"
     LEVEL_QUARTERLY = "quarterly"  # 90 天
 
-    def __init__(self, plugin, json_store):
+    def __init__(self, plugin, store):
         """
         Args:
             plugin: 插件实例
-            json_store: JsonStore 实例
+            store: PlusStore 实例（SQLite）
         """
         self.plugin = plugin
         self.logger = plugin.logger
         self.config = plugin.config
-        self.store = json_store
+        self.store = store
 
     # ---------- 额度配置 ----------
 
@@ -66,6 +66,29 @@ class VipManager:
         limits = self._limits_config()
         return limits.get(level, limits[self.LEVEL_NORMAL])
 
+    # ---------- 用户数据 ----------
+
+    def _default_user(self) -> dict[str, Any]:
+        """新用户的默认数据（与旧 JsonStore 的字段保持一致）"""
+        default_limit = self._safe_int(
+            self.config.get("limits", {}).get("default_daily_limit"), 25
+        )
+        return {
+            "daily_limit": default_limit,
+            "remaining": default_limit,
+            "last_reset": datetime.date.today().strftime("%Y-%m-%d"),
+            "vip_level": self.LEVEL_NORMAL,
+            "vip_expire": None,
+        }
+
+    def _get_user(self, user_id: str | int) -> dict[str, Any]:
+        """取用户数据；不存在则按默认值创建（SQLite 立即落盘）"""
+        user = self.store.get_user(user_id)
+        if user is None:
+            user = self._default_user()
+            self.store.upsert_user(user_id, user)
+        return user
+
     # ---------- 核心接口 ----------
 
     def check_and_reset(self, user_id: str | int) -> dict[str, Any]:
@@ -85,7 +108,8 @@ class VipManager:
             最新用户数据字典
         """
         today = datetime.date.today().strftime("%Y-%m-%d")
-        user = self.store.get_user(user_id)
+        user = self._get_user(user_id)
+        changed = False
 
         # 兼容老数据: 历史遗留的 permanent 标记全部降级为 normal
         if user.get("vip_level") == "permanent":
@@ -94,6 +118,7 @@ class VipManager:
             )
             user["vip_level"] = self.LEVEL_NORMAL
             user["vip_expire"] = None
+            changed = True
 
         # 月度/季度会员过期检查
         if user.get("vip_level") in (self.LEVEL_MONTHLY, self.LEVEL_QUARTERLY):
@@ -109,6 +134,7 @@ class VipManager:
                 )
                 user["vip_level"] = self.LEVEL_NORMAL
                 user["vip_expire"] = None
+                changed = True
 
         # 跨天重置
         if user.get("last_reset") != today:
@@ -117,7 +143,7 @@ class VipManager:
             user["daily_limit"] = new_limit
             user["remaining"] = new_limit
             user["last_reset"] = today
-            self.store.save()
+            changed = True
         else:
             # 当日: 同步额度(若等级变了或配置改了)
             level = user.get("vip_level", self.LEVEL_NORMAL)
@@ -130,7 +156,9 @@ class VipManager:
                 used = max(0, old_limit - old_remaining)
                 user["daily_limit"] = expected
                 user["remaining"] = max(0, expected - used)
-                self.store.save()
+                changed = True
+        if changed:
+            self.store.upsert_user(user_id, user)
         return user
 
     def get_user_limit(self, user_id: str | int, fallback: int | None = None) -> int:
@@ -162,7 +190,7 @@ class VipManager:
             level: 目标等级(LEVEL_MONTHLY / LEVEL_QUARTERLY)
             days: 到期天数(30 / 90)
         """
-        user = self.store.get_user(user_id)
+        user = self._get_user(user_id)
         today = datetime.date.today()
         current_expire = user.get("vip_expire")
         # 若已有未到期付费会员,在到期日基础上叠加,否则从今天开始
@@ -202,7 +230,7 @@ class VipManager:
         """
         降级为普通用户
         """
-        user = self.store.get_user(user_id)
+        user = self._get_user(user_id)
         new_limit = self.get_daily_limit_by_level(self.LEVEL_NORMAL)
         used = self._calc_used(user)
         return self.store.update_user(

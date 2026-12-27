@@ -1,8 +1,9 @@
 """
 用户条款签署控制(内置子插件)
 
-移植自 astrbot_plugin_user_terms(AlanBacker),改为内置模块 + JSON 存储,
-不再依赖 SQLite 与独立插件目录。行为对齐上游:
+移植自 astrbot_plugin_user_terms(AlanBacker),改为内置模块 + SQLite 存储
+(``plus_terms`` 表,与额度计数同库;旧 ``user_terms.json`` 由
+``PlusStore.import_legacy_json`` 一次性导入),不再依赖独立插件目录。行为对齐上游:
 
 - 用户作用域(私聊)与群组作用域各有一套生效范围(全部 / 手动 SID 列表)
 - 判定顺序: 禁用列表 → 豁免列表 → 手动 SID 列表 → 生效范围
@@ -13,9 +14,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
-import os
-import threading
 from typing import Any
 
 DEFAULT_TERMS_TEXT = (
@@ -46,63 +44,11 @@ class UserTerms:
 
     STORE_KEY = "__terms__"
 
-    def __init__(self, plugin, data_file: str | None = None):
+    def __init__(self, plugin, store):
         self.plugin = plugin
         self.logger = getattr(plugin, "logger", None)
         self.config = plugin.config
-        self._lock = threading.Lock()
-        if data_file is None:
-            data_file = self._default_data_file(plugin)
-            self._migrate_legacy(data_file)
-        self.data_file = data_file
-        self._cache: dict[str, Any] | None = None
-
-    @staticmethod
-    def _default_data_file(plugin) -> str:
-        """条款状态放在插件目录之外,否则更新插件时会被整个目录替换掉。
-
-        优先级: AstrBot 的 plugin_data 目录 > 插件自带 get_data_path()
-        > 插件目录内 data/(最后兜底,旧版本才走这里)。
-        """
-        base = None
-        try:
-            from astrbot.core.utils.astrbot_path import (
-                get_astrbot_plugin_data_path,
-            )
-
-            base = os.path.join(
-                get_astrbot_plugin_data_path(), "daily_limit_plus"
-            )
-        except Exception:
-            base = None
-        if base is None and hasattr(plugin, "get_data_path"):
-            try:
-                base = plugin.get_data_path()
-            except Exception:
-                base = None
-        if base is None:
-            base = os.path.join(os.path.dirname(__file__), "..", "data")
-        return os.path.join(base, "user_terms.json")
-
-    @staticmethod
-    def _migrate_legacy(data_file: str) -> None:
-        """把旧版存在插件目录里的签署状态搬到新位置(只搬一次)。"""
-        legacy = os.path.join(
-            os.path.dirname(__file__), "..", "data", "user_terms.json"
-        )
-        if os.path.abspath(legacy) == os.path.abspath(data_file):
-            return
-        if os.path.exists(data_file) or not os.path.exists(legacy):
-            return
-        try:
-            os.makedirs(os.path.dirname(data_file), exist_ok=True)
-            with open(legacy, "r", encoding="utf-8") as src:
-                content = src.read()
-            with open(data_file, "w", encoding="utf-8") as dst:
-                dst.write(content)
-        except OSError:
-            # 迁移失败不阻断启动,下一次签署会重新落盘到新位置
-            return
+        self.store = store
     # ------------------------------------------------------------------ #
     # 配置与存储
     # ------------------------------------------------------------------ #
@@ -129,38 +75,7 @@ class UserTerms:
         """条款正文指纹: 正文一改就要重新签署"""
         return hashlib.sha1(self.terms_text().encode("utf-8")).hexdigest()[:16]
 
-    def _load(self) -> dict[str, Any]:
-        with self._lock:
-            if self._cache is not None:
-                return self._cache
-            if not os.path.exists(self.data_file):
-                self._cache = {"revision": self.revision(), "records": {}}
-                return self._cache
-            try:
-                with open(self.data_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if not isinstance(data, dict):
-                    data = {}
-            except (OSError, ValueError):
-                data = {}
-            data.setdefault("records", {})
-            data.setdefault("revision", self.revision())
-            self._cache = data
-            return self._cache
-
-    def _flush(self) -> None:
-        data = self._load()
-        directory = os.path.dirname(self.data_file)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        tmp = f"{self.data_file}.tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.data_file)
-        except OSError as exc:
-            if self.logger:
-                self.logger.log_error("user_terms 写入失败: {}", str(exc))
+    # 存储统一走 PlusStore（SQLite ``plus_terms`` 表）
 
     # ------------------------------------------------------------------ #
     # 作用域判定
@@ -194,13 +109,12 @@ class UserTerms:
         return {sid for sid in self._sid_list(key)}
 
     def _record(self, scope_id: str) -> dict[str, Any]:
-        return self._load()["records"].get(scope_id, {})
+        return self.store.terms_get(scope_id)
 
     def _mark(self, scope_id: str, **updates: Any) -> None:
-        records = self._load()["records"]
-        record = records.setdefault(scope_id, {})
+        record = self.store.terms_get(scope_id)
         record.update(updates)
-        self._flush()
+        self.store.terms_put(scope_id, record)
 
     def _render(self, template: str, scope_label: str, **extra: Any) -> str:
         values = {
@@ -311,12 +225,7 @@ class UserTerms:
         }
 
     def reset(self, scope_id: str) -> bool:
-        records = self._load()["records"]
-        if scope_id in records:
-            records.pop(scope_id)
-            self._flush()
-            return True
-        return False
+        return self.store.terms_delete(scope_id)
 
     def publish(self, terms_text: str) -> None:
         """发布新条款: 更新正文 + 记录新版本指纹(所有已签署记录需重新确认)"""
@@ -326,11 +235,10 @@ class UserTerms:
         except Exception as exc:  # noqa: BLE001 - 保存失败不影响内存生效
             if self.logger:
                 self.logger.log_error("user_terms 保存配置失败: {}", str(exc))
-        self._load()["revision"] = self.revision()
-        self._flush()
+        self.store.meta_set("terms_revision", self.revision())
 
     def stats(self) -> dict[str, int]:
-        records = self._load()["records"]
+        records = self.store.terms_all()
         signed = sum(
             1
             for record in records.values()

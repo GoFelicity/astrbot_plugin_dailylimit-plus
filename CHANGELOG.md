@@ -1,3 +1,11 @@
+### v3.0.0-plus.2（2026.12.27）
+
+#### Plus 数据全部迁入 SQLite
+
+- **统一存储** - VIP 等级/额度、爱发电订单幂等、token 统计、用户条款签署状态全部写入与上游额度计数同库的 `dailylimit.sqlite3`（新表 `plus_user` / `plus_order` / `plus_token_daily` / `plus_token_monthly` / `plus_terms` / `plus_meta`），`PlusStore` 用独立同步 sqlite3 连接（WAL + busy_timeout + 线程锁），`core/json_store.py` 移除
+- **旧 JSON 自动导入** - 首次启动把 `user_data.json` / `token_stats.json` / `user_terms.json` 一次性导入（`plus_meta` 标记幂等，文件保留不删）；token 改为 SQL 原子累加，不再整份 JSON 重写
+- **测试** - 新增 2 项（SQLite 落库且不生成 JSON、旧 JSON 导入且不重复导入），共 127 项全部通过
+
 ### v3.0.0-plus.1（2026.12.27）
 
 #### 移植 Plus 特性到上游 v3.0.0 原生架构

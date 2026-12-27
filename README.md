@@ -16,11 +16,11 @@
 - **爱发电对接**：`afdian` 配置生成带 QQ 号的专属赞助链接（`/sponsor`）；`/my` 或超额时主动调用爱发电 API 核验已付订单并自动升级（订单幂等，同一订单只发一次）。**Webhook 保留**：沿用 `web_server.host/port`（默认 `0.0.0.0:10245`）与 `afdian.webhook_path`（默认 `/afdian_webhook`），响应格式与 v2 相同（`ec/em/data`）；仅保留 webhook 入口，旧 Web 管理面板不再提供。
 - **群白名单无限**：`vip.unlimited_group_ids` 内的群不限制、不计数、不预检（`/my` 显示「群白名单 · 无限」）。
 - **用户条款**：`user_terms` 配置 + `/terms help|status|reset|publish`；首次触发发条款，回复同意语后放行。
-- **Token 统计**：`on_llm_response` 记录单用户今日/本月 token（`token_stats.json`），`/my` 展示；`limits.show_token_usage` 可关闭。
+- **Token 统计**：`on_llm_response` 记录单用户今日/本月 token（SQLite `plus_token_daily` / `plus_token_monthly`），`/my` 展示；`limits.show_token_usage` 可关闭。
 - **`/my`、`/sponsor`**：查看订阅状态/今日额度/token 用量，获取赞助链接。
-- 数据文件：`user_data.json`（VIP/订单，沿用 v2 Plus 文件）、`user_terms.json`、`token_stats.json` 都在 `data/plugin_data/daily_limit_plus/`；额度计数在 `dailylimit.sqlite3`。
+- **数据存储**：全部落在 `data/plugin_data/daily_limit_plus/dailylimit.sqlite3`（与上游额度计数同库）：`plus_user`（VIP/额度）、`plus_order`（订单幂等）、`plus_token_daily` / `plus_token_monthly`（token 统计）、`plus_terms`（条款签署）。旧版 `user_data.json` / `token_stats.json` / `user_terms.json` 在首次启动时一次性自动导入，原文件保留不删。
 - 管理界面：上游原生插件页保留；`vip` / `afdian` / `user_terms` / `sponsor_text` 等 Plus 配置通过宿主插件配置页编辑。
-- **从 Plus v2 升级**：VIP/条款/token 的 JSON 数据保留；SQLite 计数是新库，首次需管理员执行 `/limit migration fresh`（或按上游说明导入快照）后才能放行记账。
+- **从 Plus v2 升级**：VIP/条款/token 的旧 JSON 会自动导入 SQLite（每个来源只导一次）；额度计数库是新库，首次需管理员执行 `/limit migration fresh`（或按上游说明导入快照）后才能放行记账。
 
 ---
 
