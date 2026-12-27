@@ -1,3 +1,11 @@
+### v3.0.0-plus.3（2026.12.28）
+
+#### Plus 数据改存独立库
+
+- **独立 `plus.sqlite3`** - Plus 的 VIP/订单/token/条款表从 `dailylimit.sqlite3` 拆到同目录独立库 `plus.sqlite3`，与上游额度库分开，任一方损坏/锁库不会拖垮另一方
+- **自动搬迁** - 若检测到 plus.2 留下的 `dailylimit.sqlite3` 里有 `plus_*` 表，首次启动一次性搬入新库（ATTACH + INSERT OR IGNORE + `plus_meta` 标记，失败不标记下次重试）；旧 JSON 导入逻辑不变
+- **测试** - 新增 1 项（plus.2 同库数据自动搬迁且不再重复导 JSON），共 128 项全部通过
+
 ### v3.0.0-plus.2（2026.12.27）
 
 #### Plus 数据全部迁入 SQLite

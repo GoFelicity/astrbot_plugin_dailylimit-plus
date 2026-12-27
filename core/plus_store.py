@@ -1,9 +1,9 @@
 """Plus 数据的统一 SQLite 存储。
 
-v3.0.0-plus.2 起，Plus 的 VIP/订单、token 统计、用户条款签署状态全部写进
-与上游额度计数同一个 ``dailylimit.sqlite3``（与 ``Store`` 各自持有连接，
-WAL + busy_timeout 并发安全），不再使用 ``user_data.json`` /
-``token_stats.json`` / ``user_terms.json``。
+v3.0.0-plus.2 起，Plus 的 VIP/订单、token 统计、用户条款签署状态改用 SQLite
+（WAL + busy_timeout + 线程锁）；v3.0.0-plus.3 起存在**独立的** ``plus.sqlite3``，
+与上游额度库 ``dailylimit.sqlite3`` 分开，任一方损坏不会互相拖垮。
+不再使用 ``user_data.json`` / ``token_stats.json`` / ``user_terms.json``。
 
 旧 JSON 文件在首次打开时由 ``import_legacy_json()`` 一次性导入（``plus_meta``
 里的标记保证幂等），原文件保留不删，作为升级前的备份。
@@ -70,6 +70,7 @@ _MAX_ORDERS_PER_USER = 500
 _LEGACY_USER_FLAG = "legacy_user_json"
 _LEGACY_TOKEN_FLAG = "legacy_token_json"
 _LEGACY_TERMS_FLAG = "legacy_terms_json"
+_SAME_DB_FLAG = "legacy_same_db"
 
 
 def _read_json(path: Path) -> Any:
@@ -430,6 +431,85 @@ class PlusStore:
             }
             for row in rows
         }
+
+    # ------------------------------------------------------------------
+    # plus.2 同库数据搬迁（plus.2 把 Plus 表放在 dailylimit.sqlite3 里）
+    # ------------------------------------------------------------------
+
+    def import_from_quota_db(self, old_path: str | Path) -> dict[str, int]:
+        """把 plus.2 放在 dailylimit.sqlite3 的 Plus 表一次性搬到 plus.sqlite3。
+
+        旧库不存在或没有 Plus 表时什么都不做（不写标记，下次启动再查）。
+        """
+        old_path = Path(old_path)
+        counts = {"users": 0, "orders": 0, "tokens": 0, "terms": 0}
+        with self._lock:
+            if self.meta_get(_SAME_DB_FLAG) is not None:
+                return counts
+            if not old_path.is_file():
+                return counts
+            db = self._db()
+            attached = False
+            try:
+                db.execute("ATTACH DATABASE ? AS oldplus", (str(old_path),))
+                attached = True
+                names = {
+                    row["name"]
+                    for row in db.execute(
+                        "SELECT name FROM oldplus.sqlite_master WHERE type = 'table'"
+                    ).fetchall()
+                }
+                if "plus_user" not in names:
+                    return counts
+                if "plus_meta" in names:
+                    db.execute(
+                        "INSERT OR IGNORE INTO plus_meta(key, value) "
+                        "SELECT key, value FROM oldplus.plus_meta"
+                    )
+
+                def copy(table: str, cols: str) -> int:
+                    cur = db.execute(
+                        f"INSERT OR IGNORE INTO {table} ({cols}) "
+                        f"SELECT {cols} FROM oldplus.{table}"
+                    )
+                    return cur.rowcount or 0
+
+                if "plus_user" in names:
+                    counts["users"] = copy(
+                        "plus_user",
+                        "user_id, daily_limit, remaining, last_reset, vip_level, vip_expire",
+                    )
+                if "plus_order" in names:
+                    counts["orders"] = copy("plus_order", "user_id, order_id")
+                if "plus_token_daily" in names:
+                    counts["tokens"] += copy(
+                        "plus_token_daily",
+                        "user_id, day, input, output, total, calls",
+                    )
+                if "plus_token_monthly" in names:
+                    counts["tokens"] += copy(
+                        "plus_token_monthly",
+                        "user_id, month, input, output, total, calls",
+                    )
+                if "plus_terms" in names:
+                    counts["terms"] = copy(
+                        "plus_terms", "scope_id, status, prompted, revision"
+                    )
+                db.execute(
+                    "INSERT OR REPLACE INTO plus_meta(key, value) VALUES (?, '1')",
+                    (_SAME_DB_FLAG,),
+                )
+                db.commit()
+            except sqlite3.Error:
+                db.rollback()
+                return counts
+            finally:
+                if attached:
+                    try:
+                        db.execute("DETACH DATABASE oldplus")
+                    except sqlite3.Error:
+                        pass
+        return counts
 
     # ------------------------------------------------------------------
     # 旧 JSON 一次性导入

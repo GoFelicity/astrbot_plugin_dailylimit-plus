@@ -18,7 +18,7 @@
 - **用户条款**：`user_terms` 配置 + `/terms help|status|reset|publish`；首次触发发条款，回复同意语后放行。
 - **Token 统计**：`on_llm_response` 记录单用户今日/本月 token（SQLite `plus_token_daily` / `plus_token_monthly`），`/my` 展示；`limits.show_token_usage` 可关闭。
 - **`/my`、`/sponsor`**：查看订阅状态/今日额度/token 用量，获取赞助链接。
-- **数据存储**：全部落在 `data/plugin_data/daily_limit_plus/dailylimit.sqlite3`（与上游额度计数同库）：`plus_user`（VIP/额度）、`plus_order`（订单幂等）、`plus_token_daily` / `plus_token_monthly`（token 统计）、`plus_terms`（条款签署）。旧版 `user_data.json` / `token_stats.json` / `user_terms.json` 在首次启动时一次性自动导入，原文件保留不删。
+- **数据存储**：全部落在**独立库** `data/plugin_data/daily_limit_plus/plus.sqlite3`（与上游额度库 `dailylimit.sqlite3` 分开，互不拖累）：`plus_user`（VIP/额度）、`plus_order`（订单幂等）、`plus_token_daily` / `plus_token_monthly`（token 统计）、`plus_terms`（条款签署）。旧版 `user_data.json` / `token_stats.json` / `user_terms.json` 在首次启动时一次性自动导入，原文件保留不删；plus.2 落在 `dailylimit.sqlite3` 里的 Plus 表也会自动搬过来。
 - 管理界面：上游原生插件页保留；`vip` / `afdian` / `user_terms` / `sponsor_text` 等 Plus 配置通过宿主插件配置页编辑。
 - **从 Plus v2 升级**：VIP/条款/token 的旧 JSON 会自动导入 SQLite（每个来源只导一次）；额度计数库是新库，首次需管理员执行 `/limit migration fresh`（或按上游说明导入快照）后才能放行记账。
 

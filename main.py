@@ -105,8 +105,9 @@ class DailyLimitPlugin(Star):
         )
         self._data_dir = self._resolve_data_dir()
         self.store = Store(self._data_dir / "dailylimit.sqlite3")
-        # Plus 业务数据（VIP/订单、token、条款）同库 SQLite，同步连接
-        self.plus_store = PlusStore(self, self._data_dir / "dailylimit.sqlite3")
+        # Plus 业务数据（VIP/订单、token、条款）独立库：plus.sqlite3
+        # 与上游额度库分开，任一方损坏不会互相拖垮
+        self.plus_store = PlusStore(self, self._data_dir / "plus.sqlite3")
         self.vip_manager = VipManager(self, self.plus_store)
         self.afdian_handler = AfdianWebhookHandler(self, self.vip_manager)
         self.token_tracker = TokenTracker(self, self.plus_store)
@@ -152,13 +153,17 @@ class DailyLimitPlugin(Star):
         self._publish_rules()
         try:
             await self.store.open()
-            # 打开 Plus 表 + 把旧 JSON（user_data/token_stats/user_terms）一次性导入
+            # 打开 Plus 独立库 + 把旧数据一次性导入
+            # （plus.2 曾把 Plus 表放在 dailylimit.sqlite3 里，先搬过来；再导旧 JSON）
             self.plus_store.open()
+            moved = self.plus_store.import_from_quota_db(
+                self._data_dir / "dailylimit.sqlite3"
+            )
             imported = self.plus_store.import_legacy_json(
                 extra_terms_files=[Path(__file__).resolve().parent / "data" / "user_terms.json"]
             )
-            if any(imported.values()):
-                logger.info(f"[daily_limit] 旧 JSON 已迁入 SQLite: {imported}")
+            if moved or any(imported.values()):
+                logger.info(f"[daily_limit] 旧数据已迁入 plus.sqlite3: {moved} {imported}")
             self.migration_state = await migration_mod.migration_state(self.store)
             await self.store.cleanup_expired_blocks(time.time())
         except Exception as exc:  # noqa: BLE001 - init must not raise half-open

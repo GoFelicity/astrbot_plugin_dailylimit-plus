@@ -345,7 +345,7 @@ class TestPlusSqliteStorage(PlusCase):
             return data_dir
 
         data_dir = asyncio.run(scenario())
-        db = sqlite3.connect(str(data_dir / "dailylimit.sqlite3"))
+        db = sqlite3.connect(str(data_dir / "plus.sqlite3"))
         try:
             vip = db.execute(
                 "SELECT vip_level FROM plus_user WHERE user_id = '20'"
@@ -364,6 +364,82 @@ class TestPlusSqliteStorage(PlusCase):
         self.assertFalse((data_dir / "user_data.json").exists())
         self.assertFalse((data_dir / "token_stats.json").exists())
         self.assertFalse((data_dir / "user_terms.json").exists())
+        # 上游额度库与 Plus 库分开：机关表不在 dailylimit.sqlite3 里
+        quota_db = sqlite3.connect(str(data_dir / "dailylimit.sqlite3"))
+        try:
+            tables = {
+                row[0]
+                for row in quota_db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+        finally:
+            quota_db.close()
+        self.assertNotIn("plus_user", tables)
+        self.assertNotIn("plus_token_daily", tables)
+
+
+    def test_plus2_same_db_tables_move_to_separate_db(self):
+        Today = datetime.date.today()
+        today = Today.strftime("%Y-%m-%d")
+        month = Today.strftime("%Y-%m")
+
+        async def scenario():
+            plugin = build_plugin(updates={"default_daily_limit": 2})
+            data_dir = plugin._data_dir
+            old_store_cls = plugin_module("core.plus_store").PlusStore
+            old = old_store_cls(plugin, data_dir / "dailylimit.sqlite3")
+            old.open()
+            old.upsert_user(
+                "20",
+                {
+                    "daily_limit": 3,
+                    "remaining": 3,
+                    "last_reset": today,
+                    "vip_level": "monthly",
+                    "vip_expire": "2099-01-01",
+                },
+            )
+            old.add_processed_order("20", "order-old")
+            old.token_add("20", today, month, 5, 3, 1)
+            old.terms_put(
+                "user:20", {"status": "accepted", "prompted": True, "revision": "x"}
+            )
+            old.meta_set("legacy_user_json", "1")
+            old.close()
+            # 旧库已导入过 JSON：就算 JSON 改了也不该再导进来
+            (data_dir / "user_data.json").write_text(
+                json.dumps(
+                    {
+                        "20": {
+                            "daily_limit": 2,
+                            "remaining": 2,
+                            "last_reset": today,
+                            "vip_level": "normal",
+                            "vip_expire": None,
+                            "processed_orders": [],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            plugin.config["vip"]["monthly_daily_limit"] = 3
+            await plugin.initialize()
+            await plugin.limit_migration_fresh(admin_event())
+            result = {
+                "vip": plugin.vip_manager.describe_user("20")["vip_level"],
+                "order": plugin.vip_manager.store.is_order_processed("20", "order-old"),
+                "today": plugin.token_tracker.get_today("20"),
+                "term": plugin.user_terms.describe("user:20"),
+            }
+            await plugin.terminate()
+            return result
+
+        result = asyncio.run(scenario())
+        self.assertEqual(result["vip"], "monthly")
+        self.assertTrue(result["order"])
+        self.assertEqual(result["today"]["input"], 5)
+        self.assertEqual(result["today"]["calls"], 1)
 
     def test_legacy_json_imported_into_sqlite_once(self):
         async def scenario():
