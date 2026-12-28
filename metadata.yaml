@@ -2,7 +2,7 @@ name: daily_limit_plus
 display_name: 每日调用限制Plus(订阅制版)
 desc: 在每日调用限制 v3 原生架构上加入订阅制：VIP/爱发电额度、群白名单无限、用户条款、Token 统计；SQLite 存储 + 宿主原生插件页。
 short_desc: 订阅制 LLM 调用额度管理（VIP/爱发电/群白名单/条款）
-version: v3.0.0-plus.4
+version: v3.0.0-plus.5
 author: Geekertao (Plus Fork)
 repo: https://github.com/GoFelicity/astrbot_plugin_dailylimit-plus.git
 astrbot_version: ">=4.27.0,<5"

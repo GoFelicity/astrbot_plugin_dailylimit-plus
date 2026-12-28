@@ -1,3 +1,12 @@
+### v3.0.0-plus.5（2026.12.29）
+
+#### 管理台隐藏路径 + 界面重做
+
+- **管理台路径可随机化**：新增 `web_server.admin_path`（默认 `/admin`，建议公网部署改成 `/dlp-xxxx` 这类随机长路径）；旧 `/admin` 与 `/admin/api/*` 不再响应。路径严格校验，非法/冲突时回退 `/admin`。
+- **管理台界面重做**：参照 v2.x 的蓝白 Dashboard 风格重写为响应式单页（登录卡片、侧边栏分类、统计卡片、用户表格/编辑/赠送、Token 排行、条款记录），不依赖任何外部资源。
+- **安全加固**：管理台响应加 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 与 HTML 的 CSP；未知路径返回 404；管理 API 仍强制 `X-Admin-Token` 常量时间比较。
+- **测试**：新增自定义隐藏路径与旧路径 404 用例；132+1 项全过。
+
 ### v3.0.0-plus.4（2026.12.28）
 
 #### 管理台 + 条款作用域修正

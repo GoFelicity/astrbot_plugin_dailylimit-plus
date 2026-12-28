@@ -566,14 +566,14 @@
     }
   },
   "web_server": {
-    "description": "爱发电 Webhook + /admin SQLite 管理台（沿用 v2 端口）",
+    "description": "爱发电 Webhook + SQLite 管理台（沿用 v2 端口）",
     "type": "object",
     "items": {
       "host": {
         "description": "监听地址",
         "type": "string",
         "default": "0.0.0.0",
-        "hint": "默认 0.0.0.0 与 v2 一致；/afdian_webhook 与管理台 /admin 共用此端口"
+        "hint": "默认 0.0.0.0 与 v2 一致；/afdian_webhook 与管理台共用此端口"
       },
       "port": {
         "description": "监听端口",
@@ -582,10 +582,16 @@
         "hint": "与 v2 一致，默认 10245"
       },
       "admin_token": {
-        "description": "管理台令牌（/admin SQLite 编辑页）",
+        "description": "管理台令牌（SQLite 编辑页）",
         "type": "string",
         "default": "",
-        "hint": "访问 /admin 管理 VIP 用户/条款/token 时需在页面输入此令牌；留空则管理 API 关闭（503）"
+        "hint": "访问管理台管理 VIP 用户/条款/token 时需在页面输入此令牌；留空则管理 API 关闭（503）"
+      },
+      "admin_path": {
+        "description": "管理台隐藏路径",
+        "type": "string",
+        "default": "/admin",
+        "hint": "默认 /admin；公网暴露时建议改成随机长路径（仅字母数字_-），例如 /dlp-5f3a9c7b1e2d4a68。旧 /admin 将不再可访问"
       }
     }
   }

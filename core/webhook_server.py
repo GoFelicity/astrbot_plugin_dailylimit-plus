@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from astrbot.api import logger
 
-from .admin_page import MAX_ADMIN_BODY, handle_admin_request
+from .admin_page import MAX_ADMIN_BODY, handle_admin_request, is_admin_route
 
 
 class _ThreadingServer(ThreadingHTTPServer):
@@ -58,6 +58,7 @@ class AfdianWebhookServer:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
+                self._security_headers()
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -65,21 +66,29 @@ class AfdianWebhookServer:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
+                self._security_headers()
+                if content_type.startswith("text/html"):
+                    self.send_header(
+                        "Content-Security-Policy",
+                        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+                    )
                 self.end_headers()
                 self.wfile.write(body)
 
-            def _is_admin_route(self, route: str) -> bool:
-                return (
-                    route in ("/admin", "/admin/")
-                    or route.startswith("/admin/api/")
-                )
+            def _security_headers(self) -> None:
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Cache-Control", "no-store")
 
             def do_GET(self):  # noqa: N802
                 parsed = urlsplit(self.path)
                 path = parsed.path
                 if path == webhook_path + "/test":
                     self._json({"ok": True, "msg": "afdian webhook endpoint ready"})
-                elif self._is_admin_route(path):
+                elif is_admin_route(plugin, path):
                     status, ctype, body = handle_admin_request(
                         plugin,
                         "GET",
@@ -90,12 +99,16 @@ class AfdianWebhookServer:
                     )
                     self._raw(status, ctype, body)
                 else:
-                    self._json({"ok": False, "msg": "not found"})
+                    self._raw(
+                        404,
+                        "application/json; charset=utf-8",
+                        b'{"ok":false,"msg":"not found"}',
+                    )
 
             def do_POST(self):  # noqa: N802
                 parsed = urlsplit(self.path)
                 path = parsed.path
-                if self._is_admin_route(path):
+                if is_admin_route(plugin, path):
                     try:
                         length = int(self.headers.get("Content-Length") or 0)
                     except (TypeError, ValueError):

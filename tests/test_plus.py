@@ -647,7 +647,8 @@ class TestAdminPage(PlusCase):
 
         r = asyncio.run(scenario())
         self.assertEqual(r["html_status"], 200)
-        self.assertIn("SQLite 管理台", r["html"])
+        self.assertIn("Daily Limit Plus", r["html"])
+        self.assertIn("管理台", r["html"])
         self.assertEqual(r["no_auth"], 401)
         self.assertEqual(r["bad_auth"], 403)
         self.assertEqual(r["grant_status"], 200)
@@ -665,6 +666,54 @@ class TestAdminPage(PlusCase):
         self.assertEqual(
             r["overview"]["data"]["admin"]["by_vip"].get("quarterly"), 1
         )
+
+    def test_admin_path_is_configurable_and_old_path_hidden(self):
+        async def scenario():
+            plugin = build_plugin()
+            plugin.config["afdian"]["enabled"] = True
+            plugin.config["web_server"] = {
+                "host": "127.0.0.1",
+                "port": 0,
+                "admin_token": "tok-123",
+                "admin_path": "/dlp-test-secret",
+            }
+            await plugin.initialize()
+            await plugin.limit_migration_fresh(admin_event())
+            port = plugin._webhook_server.bound_port
+            old_status, _ = await asyncio.to_thread(
+                _admin_http, port, "GET", "/admin"
+            )
+            html_status, html = await asyncio.to_thread(
+                _admin_http, port, "GET", "/dlp-test-secret"
+            )
+            api_status, api_body = await asyncio.to_thread(
+                _admin_http,
+                port,
+                "GET",
+                "/dlp-test-secret/api/overview",
+                None,
+                "tok-123",
+            )
+            old_api_status, _ = await asyncio.to_thread(
+                _admin_http,
+                port,
+                "GET",
+                "/admin/api/overview",
+                None,
+                "tok-123",
+            )
+            await plugin.terminate()
+            return old_status, html_status, html, api_status, api_body, old_api_status
+
+        old_status, html_status, html, api_status, api_body, old_api_status = asyncio.run(
+            scenario()
+        )
+        self.assertEqual(old_status, 404)
+        self.assertEqual(html_status, 200)
+        self.assertIn('const ADMIN_BASE = "/dlp-test-secret"', html)
+        self.assertEqual(api_status, 200)
+        self.assertTrue(api_body["ok"])
+        self.assertEqual(old_api_status, 404)
 
     def test_admin_api_disabled_without_token_config(self):
         async def scenario():
